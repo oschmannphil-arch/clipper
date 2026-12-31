@@ -10,7 +10,27 @@ use std::time::{Duration, Instant};
 use crate::settings::{Audio, Settings};
 
 pub const RATE: usize = 48_000;
-pub const FFMPEG_INPUT: &str = "-f f32le -ar 48000 -ac 8 -i pipe:0";
+/// WAV statt nackter Zahlen: Für rohes PCM vergibt ffmpeg ab 8.1 keine Zeitstempel mehr.
+pub const FFMPEG_INPUT: &str = "-f wav -ignore_length 1 -max_size 4096 -i pipe:0";
+
+/// WAV-Kopf für acht Kanäle Float mit offener Länge.
+fn wav_header() -> Vec<u8> {
+    let mut header = b"RIFF\xff\xff\xff\xffWAVEfmt ".to_vec();
+    let bytes_per_second = RATE as u32 * 32;
+    header.extend(40u32.to_le_bytes());
+    for value in [0xfffe, 8] {
+        header.extend(u16::to_le_bytes(value));
+    }
+    header.extend((RATE as u32).to_le_bytes());
+    header.extend(bytes_per_second.to_le_bytes());
+    for value in [32, 32, 22, 32] {
+        header.extend(u16::to_le_bytes(value));
+    }
+    header.extend(0x63fu32.to_le_bytes()); // Lautsprecher 7.1
+    header.extend(b"\x03\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71"); // IEEE Float
+    header.extend(b"data\xff\xff\xff\xff");
+    header
+}
 
 type Frame = [f32; 2];
 
@@ -35,12 +55,24 @@ struct Queue {
 
 const CUSHION: usize = RATE / 50;
 const MAX_LAG: usize = RATE / 10;
+/// Steht das Bild eines Fensters still, wartet ffmpeg und der Ton staut sich hier.
+const QUEUE_MAX: usize = 60 * RATE;
 
 impl Queue {
-    /// Genau `count` Frames, fehlende als Stille: Windows liefert nichts, wenn nichts spielt.
-    fn take(&mut self, count: usize) -> Vec<Frame> {
-        let excess = self.frames.len().saturating_sub(count + MAX_LAG);
+    fn push(&mut self, frames: &[Frame]) {
+        self.frames.extend(frames);
+        let excess = self.frames.len().saturating_sub(QUEUE_MAX);
         self.frames.drain(..excess);
+    }
+
+    /// Genau `count` Frames, fehlende als Stille: Windows liefert nichts, wenn nichts spielt.
+    /// `behind` ist der ganze Rückstand zur Uhr. Was darüber hinaus wartet, kam zu viel und fliegt raus.
+    fn take(&mut self, count: usize, behind: usize) -> Vec<Frame> {
+        let excess = self.frames.len().saturating_sub(behind + MAX_LAG);
+        self.frames.drain(..excess);
+        if self.frames.capacity() > 8 * RATE && self.frames.len() < RATE {
+            self.frames.shrink_to(RATE);
+        }
         self.primed |= self.frames.len() >= count + CUSHION;
         if !self.primed {
             return vec![[0.0; 2]; count];
@@ -80,7 +112,8 @@ impl Drop for Hub {
 }
 
 impl Hub {
-    pub fn start(pid: Option<u32>, settings: &Arc<Mutex<Settings>>, pipe: ChildStdin) -> Hub {
+    /// `start` ist der Nullpunkt der Aufnahme, auf den sich auch die Zeitstempel der Bilder beziehen.
+    pub fn start(start: Instant, pid: Option<u32>, settings: &Arc<Mutex<Settings>>, pipe: ChildStdin) -> Hub {
         let stop = Arc::new(AtomicBool::new(false));
         let queues = [Slot::Game, Slot::Mic, Slot::Discord].map(|slot| {
             let queue = Arc::new(Mutex::new(Queue::default()));
@@ -89,24 +122,38 @@ impl Hub {
             queue
         });
         let (settings, stopped) = (settings.clone(), stop.clone());
-        std::thread::spawn(move || feed(pipe, &queues, &settings, &stopped));
+        std::thread::spawn(move || feed(pipe, start, &queues, &settings, &stopped));
         Hub { stop }
     }
 }
 
-/// Schreibt im Takt der Uhr, egal ob und wie viel Ton gerade ankommt.
-fn feed(mut pipe: ChildStdin, queues: &[Arc<Mutex<Queue>>; 3], settings: &Mutex<Settings>, stop: &AtomicBool) {
-    let start = Instant::now();
+/// Schreibt im Takt der Uhr, egal ob und wie viel Ton gerade ankommt. Die Zahl der geschriebenen Samples
+/// ist damit zugleich die Uhrzeit, auch wenn ffmpeg eine Weile nichts abnimmt.
+fn feed(
+    mut pipe: ChildStdin,
+    start: Instant,
+    queues: &[Arc<Mutex<Queue>>; 3],
+    settings: &Mutex<Settings>,
+    stop: &AtomicBool,
+) {
+    if pipe.write_all(&wav_header()).is_err() {
+        return;
+    }
     let mut written = 0;
-    let mut talk = PushToTalk::default();
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(10));
+        let behind = (start.elapsed().as_secs_f64() * RATE as f64) as usize - written;
+        if behind < RATE / 100 {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let count = behind.min(RATE / 10);
+        let tracks = [0, 1, 2].map(|i: usize| {
+            // So alter Ton ist nicht mehr in der Warteschlange.
+            if behind > QUEUE_MAX { vec![[0.0; 2]; count] } else { queues[i].lock().unwrap().take(count, behind) }
+        });
+        written += count;
         let audio = settings.lock().unwrap().audio.clone();
-        let due = (start.elapsed().as_secs_f64() * RATE as f64) as usize;
-        let tracks = [0, 1, 2].map(|i: usize| queues[i].lock().unwrap().take(due - written));
-        written = due;
-        let mic = if talk.open(&audio) { audio.mic_volume } else { 0.0 };
-        let samples = mix(tracks, [audio.game_volume, mic, audio.discord_volume]);
+        let samples = mix(tracks, [audio.game_volume, audio.mic_volume, audio.discord_volume]);
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         if pipe.write_all(&bytes).is_err() {
             return; // ffmpeg ist beendet
@@ -199,14 +246,16 @@ enum Input {
 fn wanted(slot: Slot, pid: Option<u32>, audio: &Audio) -> Option<Input> {
     let per_process = platform::per_process();
     let discord = || per_process.then(platform::discord).flatten();
+    // Ein Gerät, das gerade fehlt, ersetzt das Standardgerät, bis es wieder da ist.
+    let or_default = |found: bool, name: &str| if found { name.to_string() } else { String::new() };
     match slot {
-        Slot::Mic => audio.mic_on.then(|| Input::Microphone(audio.mic.clone())),
+        Slot::Mic => audio.mic_on.then(|| Input::Microphone(or_default(platform::has_microphone(&audio.mic), &audio.mic))),
         Slot::Discord => discord().map(|pid| Input::Process { pid, only: true }),
         Slot::Game => Some(match (pid.filter(|_| audio.game_only && per_process), discord()) {
             (Some(pid), _) => Input::Process { pid, only: true },
             // Discord hat eine eigene Spur und soll nicht doppelt zu hören sein.
             (None, Some(pid)) => Input::Process { pid, only: false },
-            (None, None) => Input::Output(audio.output.clone()),
+            (None, None) => Input::Output(or_default(platform::has_output(&audio.output), &audio.output)),
         }),
     }
 }
@@ -221,6 +270,7 @@ fn run_slot(slot: Slot, pid: Option<u32>, settings: &Mutex<Settings>, queue: &Mu
         }
     };
     let mut last_error = String::new();
+    let mut talk = PushToTalk::default();
     while !stopped() {
         let Some(input) = wanted(slot, pid, &audio()) else {
             pause(1000);
@@ -229,12 +279,17 @@ fn run_slot(slot: Slot, pid: Option<u32>, settings: &Mutex<Settings>, queue: &Mu
         let mut checked = Instant::now();
         let mut denoiser = None;
         let result = platform::pump(&input, |frames| {
-            if slot == Slot::Mic && audio().noise_suppression {
-                let clean = denoiser.get_or_insert_with(Denoiser::new).process(frames);
-                queue.lock().unwrap().frames.extend(clean);
-            } else {
-                queue.lock().unwrap().frames.extend(frames);
+            let mut frames = frames.to_vec();
+            if slot == Slot::Mic {
+                let audio = audio();
+                if audio.noise_suppression {
+                    frames = denoiser.get_or_insert_with(Denoiser::new).process(&frames);
+                }
+                if !talk.open(&audio) {
+                    frames.fill([0.0; 2]);
+                }
             }
+            queue.lock().unwrap().push(&frames);
             // Gerät gewechselt oder Discord gestartet? Dann neu verbinden.
             if checked.elapsed() > Duration::from_secs(2) {
                 checked = Instant::now();
@@ -319,15 +374,27 @@ mod platform {
         .unwrap_or_default()
     }
 
+    fn has(direction: Direction, name: &str) -> bool {
+        let _ = windows_core::init_mta();
+        let find = || DeviceEnumerator::new()?.get_device_collection(direction)?.get_device_with_name(name);
+        !name.is_empty() && find().is_ok()
+    }
+
+    pub fn has_output(name: &str) -> bool {
+        has(Direction::Render, name)
+    }
+
+    pub fn has_microphone(name: &str) -> bool {
+        has(Direction::Capture, name)
+    }
+
     fn open(input: &Input) -> Result<AudioClient, wasapi::WasapiError> {
         let device = |direction: Direction, name: &str| {
-            let devices = DeviceEnumerator::new()?;
-            if !name.is_empty()
-                && let Ok(device) = devices.get_device_collection(direction)?.get_device_with_name(name)
-            {
-                return device.get_iaudioclient();
+            if name.is_empty() {
+                // Zieht von selbst mit um, wenn in Windows ein anderes Standardgerät gewählt wird.
+                return AudioClient::new_default_device_client(direction).join();
             }
-            devices.get_default_device(direction)?.get_iaudioclient()
+            DeviceEnumerator::new()?.get_device_collection(direction)?.get_device_with_name(name)?.get_iaudioclient()
         };
         match input {
             Input::Process { pid, only } => AudioClient::new_application_loopback_client(*pid, *only).join(),
@@ -343,7 +410,8 @@ mod platform {
         let run = |sink: &mut dyn FnMut(&[Frame]) -> bool| -> Result<(), wasapi::WasapiError> {
             let mut client = open(input)?;
             let format = WaveFormat::new(32, 32, SampleType::Float, super::RATE, 2, None);
-            let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 0 };
+            // 200 ms Vorrat, falls ein Spiel alle Kerne belegt.
+            let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 2_000_000 };
             client.initialize_client(&format, Direction::Capture, mode, None)?;
             let event = client.set_get_eventhandle()?;
             let capture = client.get_audiocaptureclient()?;
@@ -393,6 +461,14 @@ mod platform {
         None
     }
 
+    pub fn has_output(_: &str) -> bool {
+        true
+    }
+
+    pub fn has_microphone(_: &str) -> bool {
+        true
+    }
+
     pub fn devices() -> (Vec<String>, Vec<String>) {
         (Vec::new(), Vec::new())
     }
@@ -424,17 +500,24 @@ mod tests {
     #[test]
     fn queue_pads_silence_and_never_lags() {
         let mut q = Queue::default();
-        assert_eq!(q.take(3), [[0.0; 2]; 3]);
+        assert_eq!(q.take(3, 3), [[0.0; 2]; 3]);
         q.frames.extend(vec![[1.0; 2]; 100]); // zu wenig Vorrat, noch nicht starten
-        assert_eq!(q.take(10), [[0.0; 2]; 10]);
+        assert_eq!(q.take(10, 10), [[0.0; 2]; 10]);
         q.frames.extend(vec![[1.0; 2]; CUSHION]);
-        assert_eq!(q.take(10), [[1.0; 2]; 10]);
+        assert_eq!(q.take(10, 10), [[1.0; 2]; 10]);
         q.frames.extend(vec![[1.0; 2]; RATE]);
-        q.take(10);
+        q.take(10, 10);
         assert_eq!(q.frames.len(), MAX_LAG);
-        let end = q.take(MAX_LAG + 5);
+        let end = q.take(MAX_LAG + 5, MAX_LAG + 5);
         assert_eq!((end.len(), end[MAX_LAG - 1], end[MAX_LAG + 4]), (MAX_LAG + 5, [1.0; 2], [0.0; 2]));
         assert!(!q.primed);
+
+        // Nach einem Stau kommt der ganze Ton nach, Stück für Stück und ohne unbegrenzt zu wachsen.
+        q.push(&vec![[1.0; 2]; 3 * RATE]);
+        assert_eq!(q.take(10, 3 * RATE), [[1.0; 2]; 10]);
+        assert_eq!(q.frames.len(), 3 * RATE - 10);
+        q.push(&vec![[1.0; 2]; QUEUE_MAX]);
+        assert_eq!(q.frames.len(), QUEUE_MAX);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::audio::Hub;
 use crate::capture::{self, DetectError};
 use crate::ring::Ring;
 use crate::settings::{Encoder, Settings, Source};
-use crate::sources::{Target, Watcher};
+use crate::sources::{Grab, Target, Watcher};
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -50,6 +50,8 @@ pub struct Recorder {
     /// Zählt hoch, sobald die laufende Aufnahme nicht mehr zu Ziel oder Einstellungen passt.
     epoch: AtomicU64,
     child: Mutex<Option<Child>>,
+    /// Letztes Bild einer Quelle, die laufend welche liefern muss. `None` bei Fenstern, die dürfen stillstehen.
+    last_picture: Mutex<Option<Instant>>,
     tape: Mutex<Option<Tape>>,
     on_tape_cut: Box<dyn Fn(FinishedTape) + Send + Sync>,
 }
@@ -65,6 +67,7 @@ impl Recorder {
             target: Mutex::new(None),
             epoch: AtomicU64::new(0),
             child: Mutex::new(None),
+            last_picture: Mutex::new(None),
             tape: Mutex::new(None),
             on_tape_cut: Box::new(on_tape_cut),
         }
@@ -78,6 +81,15 @@ impl Recorder {
         self.paused.store(paused, Ordering::Relaxed);
         if paused {
             self.interrupt();
+        }
+    }
+
+    /// Vor dem Beenden: ffmpeg soll weder weiterlaufen noch einem Update im Weg stehen.
+    pub fn shut_down(&self) {
+        self.set_paused(true);
+        if let Some(mut child) = self.child.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
@@ -134,7 +146,19 @@ impl Recorder {
     pub fn watch(&self) {
         let mut watcher = Watcher::default();
         let mut before = None;
+        let mut last_turn = Instant::now();
         loop {
+            // Der PC hat geschlafen: Bild und Ton hätten jetzt eine riesige Lücke.
+            if last_turn.elapsed() > Duration::from_secs(10) {
+                capture::log("Aufgewacht, Aufnahme startet neu");
+                self.interrupt();
+            }
+            last_turn = Instant::now();
+            let stuck = self.last_picture.lock().unwrap().is_some_and(|t| t.elapsed() > Duration::from_secs(6));
+            if stuck && let Some(child) = self.child.lock().unwrap().as_mut() {
+                capture::log("Es kommen keine Bilder mehr");
+                let _ = child.kill();
+            }
             let (source, games) = {
                 let s = self.settings.lock().unwrap();
                 (s.source.clone(), s.games.clone())
@@ -146,7 +170,9 @@ impl Recorder {
             before = now.clone();
             let mut target = self.target.lock().unwrap();
             if stable && *target != now {
-                let gone = now.is_none();
+                // Ist das Fenster zu, käme sonst nur noch Ton ohne Bild.
+                let window = target.as_ref().map(|t| &t.grab).filter(|g| matches!(g, Grab::Window { .. }));
+                let gone = now.as_ref().is_none_or(|new| window.is_some_and(|old| *old != new.grab));
                 if self.tape.lock().unwrap().is_none() || gone {
                     *target = now;
                     drop(target);
@@ -178,9 +204,10 @@ impl Recorder {
                 continue;
             };
             self.set(Status::Starting);
-            match capture::detect(&settings, &target, &mut known) {
+            match capture::detect(&settings, &target, &mut known, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
                 Ok(video) => {
                     let result = self.record(&video, &settings, &target, epoch);
+                    *self.last_picture.lock().unwrap() = None;
                     self.child.lock().unwrap().take().map(|mut c| c.kill().and_then(|()| c.wait()));
                     if let Some(tape) = self.stop_tape() {
                         (self.on_tape_cut)(tape);
@@ -195,6 +222,8 @@ impl Recorder {
                     self.set(Status::NoFfmpeg);
                     self.wait(epoch, Duration::from_secs(5));
                 }
+                // Während der Suche hat sich etwas geändert, also mit dem neuen Stand von vorn.
+                Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => {}
                 Err(DetectError::NothingWorks) => {
                     self.set(Status::Failed { message: "Der Bildschirm lässt sich gerade nicht aufnehmen.".into() });
                     self.wait(epoch, Duration::from_secs(5));
@@ -205,15 +234,20 @@ impl Recorder {
 
     fn record(&self, video: &capture::Video, settings: &Settings, target: &Target, epoch: u64) -> std::io::Result<()> {
         let (width, height) = capture::output_size(target.rect, settings.resolution);
-        let mut child = capture::spawn(video, settings, height)?;
-        let _hub = Hub::start(target.pid, &self.settings, child.stdin.take().unwrap());
+        let (mut child, start) = capture::spawn(video, settings, height)?;
+        let _hub = Hub::start(start, target.pid, &self.settings, child.stdin.take().unwrap());
         let out = child.stdout.take().unwrap();
         *self.child.lock().unwrap() = Some(child);
         self.ring.lock().unwrap().begin();
+        let picture = || *self.last_picture.lock().unwrap() = video.steady.then(Instant::now);
+        picture();
         let mut running = false;
         capture::read_packets(out, |packet| {
             if self.epoch.load(Ordering::Relaxed) != epoch {
                 return false;
+            }
+            if Ring::is_video(packet) {
+                picture();
             }
             let (keyframe, header) = {
                 let mut ring = self.ring.lock().unwrap();

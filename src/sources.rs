@@ -143,14 +143,14 @@ mod platform {
     use std::mem::{size_of, zeroed};
     use std::ptr::null_mut;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
         IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
     };
     use windows_sys::core::w;
@@ -224,16 +224,17 @@ mod platform {
             GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
-            let mut bounds: RECT = zeroed();
-            DwmGetWindowAttribute(
-                hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&raw mut bounds).cast(), size_of::<RECT>() as u32,
-            );
+            // Nur der Inhalt ohne Titelleiste, genau den nimmt ffmpeg auf.
+            let (mut bounds, mut corner): (RECT, POINT) = (zeroed(), zeroed());
+            GetClientRect(hwnd, &mut bounds);
+            ClientToScreen(hwnd, &mut corner);
+            let inner = Rect { x: corner.x, y: corner.y, ..rect(bounds) };
             Window {
                 title: text(&title),
                 exe: exe_of(pid),
                 handle: hwnd as isize,
                 pid,
-                rect: rect(bounds),
+                rect: inner,
                 minimized: IsIconic(hwnd) != 0,
             }
         }

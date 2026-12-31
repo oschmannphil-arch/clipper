@@ -4,6 +4,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ring::PACKET;
 use crate::settings::{Encoder, Settings};
@@ -50,13 +51,28 @@ pub fn ffmpeg(args: &str) -> Command {
     cmd
 }
 
-fn works(args: &str) -> Result<bool, DetectError> {
-    let status = ffmpeg(args).stdout(Stdio::null()).status().map_err(|e| {
+/// Bricht ab, wenn `cancelled` es sagt oder nichts vorangeht: Ein stilles Fenster liefert keine Bilder.
+fn works(args: &str, cancelled: &dyn Fn() -> bool) -> Result<bool, DetectError> {
+    let mut child = ffmpeg(args).stdout(Stdio::null()).spawn().map_err(|e| {
         log(&format!("ffmpeg startet nicht: {e}"));
         DetectError::NoFfmpeg
     })?;
-    log(&format!("{} {args}", if status.success() { "geht:      " } else { "geht nicht:" }));
-    Ok(status.success())
+    let start = Instant::now();
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if !cancelled() && start.elapsed() < Duration::from_secs(8) => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    log(&format!("{} {args}", if ok { "geht:      " } else { "geht nicht:" }));
+    Ok(ok)
 }
 
 pub enum DetectError {
@@ -72,7 +88,7 @@ pub struct Video {
     output: String,
     /// Fensteraufnahme liefert nur neue Bilder. Fehlende aufzufüllen gäbe nach einer
     /// Pause einen Stau, also behalten ihre Bilder den eigenen Zeitpunkt.
-    steady: bool,
+    pub steady: bool,
     pub encoder: Encoder,
 }
 
@@ -189,15 +205,18 @@ fn variants(input: &Input, chosen: Encoder, (w, h): (u32, u32)) -> Vec<Video> {
 
 /// Welche Hardware-Encoder dieser PC hat.
 pub fn hardware_encoders() -> Vec<Encoder> {
-    let test = |e: &Encoder| works(&format!("-f lavfi -i color=s=640x360 -frames:v 3 -vf format=nv12 {} -f null -", encoder_args(*e)));
+    let test = |e: &Encoder| works(&format!("-f lavfi -i color=s=640x360 -frames:v 3 -vf format=nv12 {} -f null -", encoder_args(*e)), &|| false);
     HARDWARE.into_iter().filter(|e| test(e).unwrap_or(false)).collect()
 }
 
 /// Probiert die Varianten echt aus. `known` merkt sich, was schon einmal ging, denn jeder Versuch
 /// kostet einen halben Augenblick und nach jedem Spielstart wird neu gesucht.
-pub fn detect(settings: &Settings, target: &Target, known: &mut Vec<String>) -> Result<Video, DetectError> {
+pub fn detect(settings: &Settings, target: &Target, known: &mut Vec<String>, cancelled: &dyn Fn() -> bool) -> Result<Video, DetectError> {
     let size = output_size(target.rect, settings.resolution);
-    let test = |v: &Video| works(&format!("{} {} -frames:v 3 -f null -", v.input, v.output));
+    let test = |v: &Video| {
+        let frames = if v.steady { 3 } else { 1 };
+        works(&format!("{} {} -frames:v {frames} -f null -", v.input, v.output), cancelled)
+    };
     let inputs = inputs(target, size, settings.fps);
 
     let all = inputs.iter().flat_map(|i| variants(i, settings.encoder, size));
@@ -209,7 +228,7 @@ pub fn detect(settings: &Settings, target: &Target, known: &mut Vec<String>) -> 
     }
     for input in &inputs {
         // Geht schon die Bildquelle nicht, spart das alle Encoder-Versuche.
-        if !works(&format!("{} -frames:v 1 -f null -", input.args))? {
+        if !works(&format!("{} -frames:v 1 -f null -", input.args), cancelled)? {
             continue;
         }
         for video in variants(input, settings.encoder, size) {
@@ -223,13 +242,19 @@ pub fn detect(settings: &Settings, target: &Target, known: &mut Vec<String>) -> 
     Err(DetectError::NothingWorks)
 }
 
+/// Neuere ffmpeg-Versionen halten einen Eingang an, der dem anderen mehr als 0,1 s voraus ist. Beim Bild
+/// gingen so Bilder verloren. Es läuft deshalb intern hinterher, `setts` rückt es am Ende wieder gerade.
+const LEAD: f64 = 0.2;
+
 /// Startet die Aufnahme. Ton kommt über stdin, der fertige TS-Strom über stdout.
-pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<Child> {
+/// Liefert auch den Nullpunkt der Zeitstempel. Bilder tragen die Uhrzeit, Ton zählt Samples ab dort,
+/// so bleibt beides synchron, auch wenn eine Seite pausiert.
+pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Child, Instant)> {
     let kbit = settings.kbit(height);
     let tracks: &[&str] = if settings.audio.separate { &["mix", "game", "mic", "discord"] } else { &["mix"] };
-    // Beide Eingänge bekommen Systemzeit als Zeitstempel; -isync hält Ton und Bild damit synchron.
+    // -xerror: ohne Bild, etwa nach dem Sperrbildschirm, soll ffmpeg enden statt nur Ton aufzunehmen.
     let mut args = format!(
-        "-use_wallclock_as_timestamps 1 {} -use_wallclock_as_timestamps 1 -isync 0 -thread_queue_size 512 {} ",
+        "-xerror -copyts -use_wallclock_as_timestamps 1 {} {} ",
         video.input,
         crate::audio::FFMPEG_INPUT
     );
@@ -244,14 +269,22 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<Chil
     for name in tracks {
         args += &format!("-map [{name}] ");
     }
+    let start = Instant::now();
+    let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let zero = format!("setpts=PTS-{:.6}/TB,trim=start=0", epoch + LEAD);
     let sync = if video.steady { format!("-fps_mode cfr -r {}", settings.fps) } else { "-fps_mode vfr".into() };
     args += &format!(
         "{} -b:v {kbit}k -maxrate {kbit}k -bufsize {kbit}k -g {} -force_key_frames expr:gte(t,n_forced) -bf 0 {sync} \
-         -bsf:v dump_extra -c:a aac -b:a 160k -max_interleave_delta 1000000 -flush_packets 1 -f mpegts pipe:1",
-        video.output,
+         -bsf:v setts=ts=TS+{LEAD}/TB,dump_extra -c:a aac -b:a 160k -max_interleave_delta 1000000 -flush_packets 1 -f mpegts pipe:1",
+        if video.output.contains("-vf ") {
+            video.output.replace("-vf ", &format!("-vf {zero},"))
+        } else {
+            format!("-vf {zero} {}", video.output)
+        },
         settings.fps * 2,
     );
-    ffmpeg(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
+    let child = ffmpeg(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    Ok((child, start))
 }
 
 /// Gibt jedes TS-Paket weiter, bis `sink` `false` liefert oder ffmpeg endet.
@@ -286,5 +319,48 @@ mod tests {
         assert_eq!(kinds(Encoder::Amf), [Encoder::Amf, Encoder::Amf, Encoder::Cpu]);
         assert_eq!(kinds(Encoder::Cpu), [Encoder::Cpu]);
         assert_eq!(kinds(Encoder::Auto)[..3], HARDWARE);
+    }
+
+    /// Nimmt wirklich auf, mit dem ffmpeg dieses Rechners. Das Bild steht zwischendurch zwei Sekunden still.
+    #[test]
+    fn records_picture_and_all_tracks_in_sync() {
+        use std::sync::{Arc, Mutex};
+        let settings = Settings { fps: 30, ..Settings::default() };
+        let run = |steady: bool, source: &str| {
+            let video = Video {
+                label: String::new(),
+                input: format!("-f lavfi -i {source}"),
+                output: format!("-vf format=yuv420p {}", encoder_args(Encoder::Cpu)),
+                steady,
+                encoder: Encoder::Cpu,
+            };
+            let (mut child, start) = spawn(&video, &settings, 180).unwrap();
+            let _hub = crate::audio::Hub::start(start, None, &Arc::new(Mutex::new(settings.clone())), child.stdin.take().unwrap());
+            let mut ring = crate::ring::Ring::new(Duration::from_secs(60));
+            let _ = read_packets(child.stdout.take().unwrap(), |packet| {
+                ring.push(packet, Instant::now());
+                start.elapsed() < Duration::from_secs(6)
+            });
+            let _ = child.kill();
+            let _ = child.wait();
+            let file = std::env::temp_dir().join(format!("clipper-aufnahme-{}-{steady}.mp4", std::process::id()));
+            crate::clips::write_clip(&ring.snapshot(Duration::MAX).unwrap(), &file).unwrap();
+            let info = crate::edit::info(&file).unwrap();
+            assert_eq!(info.audio_tracks, 4);
+            let null = ffmpeg("-stats -i").arg(&file).args(["-map", "0:v", "-fps_mode", "passthrough", "-f", "null", "-"]).output().unwrap();
+            let text = String::from_utf8_lossy(&null.stderr).to_string();
+            let frames: f64 = text.rsplit("frame=").next().and_then(|t| t.split_whitespace().next()?.parse().ok()).unwrap();
+            let expected = (info.seconds - if steady { 0.0 } else { 2.0 }) * 30.0;
+            assert!(frames > expected * 0.85, "{frames} von {expected} Bildern");
+            for track in 0..4 {
+                let pcm = ffmpeg("-i").arg(&file).args(["-map", &format!("0:a:{track}"), "-f", "s16le", "-"]).output().unwrap();
+                let seconds = pcm.stdout.len() as f64 / (RATE * 4) as f64;
+                assert!((seconds - info.seconds).abs() < 0.6 && seconds > 3.5, "Spur {track}: {seconds} von {info:?}");
+            }
+            let _ = std::fs::remove_file(file);
+        };
+        use crate::audio::RATE;
+        run(true, "testsrc2=s=320x180:r=30,realtime");
+        run(false, "testsrc2=s=320x180:r=30,realtime,select=lt(t\\,1)+gt(t\\,3)");
     }
 }

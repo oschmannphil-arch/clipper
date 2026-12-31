@@ -447,6 +447,7 @@ fn install_update(handle: AppHandle, app: State<App>) -> Outcome {
     if app.recorder.taping_seconds().is_some() {
         return Err("Beende zuerst die laufende Aufnahme.".into());
     }
+    app.recorder.shut_down();
     update::install(&file)?;
     handle.exit(0);
     Ok(())
@@ -548,6 +549,7 @@ fn quit(handle: &AppHandle) {
         if let Some(tape) = app.recorder.stop_tape() {
             store_tape(&handle, tape);
         }
+        app.recorder.shut_down();
         handle.exit(0);
     });
 }

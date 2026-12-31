@@ -62,7 +62,9 @@ function probe(file) {
   // Helligkeit und Kontrast des letzten Bildes, damit ein schwarzes Bild auffällt.
   const stats = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vf", "signalstats,metadata=print:file=-", "-an", "-f", "null", "-"], { encoding: "utf8" }).stdout;
   const last = (key) => Number([...stats.matchAll(new RegExp(`${key}=([\\d.]+)`, "g"))].at(-1)?.[1]);
-  return { seconds: Number(out.format.duration), width: video.width, height: video.height, fps: video.avg_frame_rate,
+  // Ohne echten Ton steht in der Datei zwar eine Spur, aber sie ist leer.
+  const audible = Math.min(...out.streams.filter((s) => s.codec_type === "audio").map((s) => Number(s.duration)));
+  return { seconds: Number(out.format.duration), audible, width: video.width, height: video.height, fps: video.avg_frame_rate,
     audio: out.streams.filter((s) => s.codec_type === "audio").length, bytes: fs.statSync(file).size,
     contrast: last("YHIGH") - last("YLOW"), errors };
 }
@@ -129,7 +131,7 @@ try {
     shown = pressAnd(`$t = New-Object Text.StringBuilder 200; foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', $null); if ($w -ne [IntPtr]::Zero) { [void][Win.K]::GetWindowText($w, $t, 200); break }; Start-Sleep -Milliseconds 30 }; $t.ToString()`, "F8");
   });
   let info = probe(file);
-  check("F8 speichert 10 s in 720p mit vier Tonspuren", info.seconds >= 9 && info.seconds < 13 && info.height === 720 && info.audio === 4 && !info.errors, info);
+  check("F8 speichert 10 s in 720p mit vier Tonspuren", info.seconds >= 9 && info.seconds < 13 && info.height === 720 && info.audio === 4 && info.audible > info.seconds - 1 && !info.errors, info);
   await until("Kachel", 10, () => main.locator(".clip").count());
   check("Einblendung", shown.startsWith("Clip gespeichert"), shown);
   const F9 = await created(".mp4", () => press("F9"));

@@ -237,12 +237,13 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
 }
 
 /// Löscht die ältesten eigenen Clips endgültig, bis das Limit passt. Der Papierkorb würde keinen Platz
-/// schaffen. Favoriten, fremde Dateien und der neueste Clip bleiben immer.
+/// schaffen. Favoriten und fremde Dateien bleiben und zählen nicht mit, der neueste Clip bleibt auch.
 pub fn enforce_limit(dir: &Path, limit: u64) -> usize {
     let clips = list(dir);
-    let mut total: u64 = clips.iter().map(|c| c.bytes).sum();
+    let counts = |c: &&Clip| c.own && !c.favorite;
+    let mut total: u64 = clips.iter().filter(counts).map(|c| c.bytes).sum();
     let mut gone = Vec::new();
-    for clip in clips.iter().skip(1).rev().filter(|c| c.own && !c.favorite) {
+    for clip in clips.iter().skip(1).rev().filter(counts) {
         if total <= limit {
             break;
         }
@@ -407,8 +408,8 @@ mod tests {
         t.clip("A", "mittel", 100, 300);
         t.clip("A", "neu", 100, 1);
 
-        assert_eq!(enforce_limit(dir, 500), 0);
-        assert_eq!(enforce_limit(dir, 400), 1);
+        assert_eq!(enforce_limit(dir, 300), 0);
+        assert_eq!(enforce_limit(dir, 200), 1);
         assert_eq!(ids(dir), ["A/neu.mp4", "A/mittel.mp4", "A/urlaub.mp4", "A/favorit.mp4"]);
         assert_eq!(enforce_limit(dir, 0), 1);
         assert_eq!(ids(dir), ["A/neu.mp4", "A/urlaub.mp4", "A/favorit.mp4"]);

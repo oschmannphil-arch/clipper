@@ -50,6 +50,10 @@ impl Ring {
         [self.pat.as_slice(), &self.pmt].concat()
     }
 
+    pub fn is_video(packet: &[u8; PACKET]) -> bool {
+        u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff == PID_VIDEO
+    }
+
     /// Liefert zurück, ob mit diesem Paket ein Keyframe beginnt.
     pub fn push(&mut self, packet: &[u8; PACKET], now: Instant) -> bool {
         let pid = u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff;

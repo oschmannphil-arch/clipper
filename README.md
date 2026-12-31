@@ -28,7 +28,8 @@ weiter. Beenden geht über das Symbol im Infobereich.
 - Spiele erkennt clipper am Installationsordner (Steam, Epic, Riot und andere) oder daran, dass sie den
   ganzen Bildschirm füllen. Fehlt eins, trag die Programmdatei unter „Eigene Spiele“ ein.
 - Getrennte Tonspuren für Spiel und Discord brauchen Windows 10 ab Version 2004.
-- Mit Speicherlimit löscht clipper die ältesten eigenen Clips endgültig. Favoriten bleiben.
+- Mit Speicherlimit löscht clipper die ältesten eigenen Clips endgültig. Favoriten und fremde Dateien bleiben und
+  zählen nicht mit.
 - „Link erstellen“ lädt den Clip zu litterbox.catbox.moe hoch. Dort kann ihn jeder mit dem Link ansehen,
   nach höchstens 3 Tagen ist er weg.
 - Updates findet clipper nur, wenn dieses Repo öffentlich ist.

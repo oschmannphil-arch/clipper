@@ -178,7 +178,7 @@ function draw() {
         type: "number", min: 0, max: 100000, value: s.limit_gb, ariaLabel: "Speicherlimit in GB",
         onchange: (e) => change({ limit_gb: Math.max(0, Math.round(Number(e.target.value)) || 0) }),
       }), "GB"), s.limit_gb
-        ? "Ist das Limit erreicht, löscht clipper die ältesten Clips endgültig. Favoriten bleiben."
+        ? "Ist das Limit erreicht, löscht clipper die ältesten Clips endgültig. Favoriten bleiben und zählen nicht mit."
         : "0 heißt kein Limit. Mit Limit löscht clipper die ältesten Clips endgültig, Favoriten bleiben.")),
     section("Programm",
       toggle("Mit Windows starten", s.autostart, (autostart) => change({ autostart }), "Startet unsichtbar im Infobereich."),
