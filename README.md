@@ -1,24 +1,31 @@
 # clipper
 
-Nimmt den Hauptbildschirm und den Systemton dauerhaft in den Arbeitsspeicher auf.
-**Alt+F10** speichert die letzten 30 Sekunden als MP4 in `Videos/Clips`.
+Nimmt Bildschirm und Systemton laufend in den Arbeitsspeicher auf. Ein Tastendruck
+(**Alt+F10**) speichert die letzten Sekunden als MP4 in deinen Clip-Ordner.
 
 ## Start (Windows)
 
 1. ffmpeg installieren: `winget install Gyan.FFmpeg` (oder `ffmpeg.exe` neben `clipper.exe` legen)
-2. `clipper.exe` starten. Ein Signalton bestätigt jeden gespeicherten Clip.
+2. `clipper.exe` starten. `WebView2Loader.dll` muss im selben Ordner liegen.
 
-## Optionen
-
-    clipper --seconds 60 --fps 60 --hotkey F8 --out D:\Clips
+Schließt du das Fenster, läuft die Aufnahme weiter. Beenden geht über das Symbol im Infobereich.
+Clips liegen in `Videos\Clips`, der Ordner lässt sich in den Einstellungen ändern.
 
 ## Selbst bauen
 
     cargo build --release
 
-## Technik
+Linux braucht zusätzlich `libwebkit2gtk-4.1-dev` und `libayatana-appindicator3-dev`, zum Aufnehmen
+X11 und PulseAudio oder PipeWire. Wayland und macOS werden nicht unterstützt.
 
-- `capture.rs`: startet ffmpeg und wählt beim Start den besten Encoder, der wirklich läuft (NVENC, AMF, QuickSync, sonst CPU)
-- `loopback.rs`: Systemton unter Windows über WASAPI
-- `ring.rs`: Ringpuffer im RAM, etwa 2,5 MB pro Sekunde (20 Mbit/s)
-- Linux: braucht X11 und PulseAudio/PipeWire. Wayland und macOS werden nicht unterstützt.
+## Aufbau
+
+- `ui/`: Oberfläche in HTML, CSS und JavaScript, ohne Build-Schritt
+- `src/main.rs`: Fenster, Tray, Hotkey und die Befehle, die die Oberfläche aufruft
+- `src/recorder.rs`: hält die Aufnahme am Laufen
+- `src/capture.rs`: startet ffmpeg und sucht den besten Encoder, der wirklich läuft (NVIDIA, AMD, Intel, sonst CPU)
+- `src/loopback.rs`: Systemton unter Windows
+- `src/ring.rs`: Puffer im Arbeitsspeicher
+- `src/clips.rs`, `src/settings.rs`: Clip-Ordner und Einstellungen
+
+Schrift: Bricolage Grotesque (SIL Open Font License, siehe `ui/font-LICENSE.txt`)

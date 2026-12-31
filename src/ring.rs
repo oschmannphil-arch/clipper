@@ -20,6 +20,15 @@ impl Ring {
         Ring { keep, pat: Vec::new(), pmt: Vec::new(), gops: VecDeque::new() }
     }
 
+    pub fn set_keep(&mut self, keep: Duration) {
+        self.keep = keep;
+    }
+
+    /// Wie viel ein Clip jetzt enthalten würde, höchstens die eingestellte Länge.
+    pub fn buffered(&self, now: Instant) -> Duration {
+        self.gops.front().map_or(Duration::ZERO, |(start, _)| (now - *start).min(self.keep))
+    }
+
     pub fn clear(&mut self) {
         self.gops.clear();
     }
@@ -79,6 +88,7 @@ mod tests {
         ring.push(&packet(PID_PMT, false, 2), t0);
         ring.push(&packet(PID_VIDEO, false, 3), t0);
         assert!(ring.snapshot().is_none());
+        assert_eq!(ring.buffered(t0), Duration::ZERO);
 
         for s in 0..10u8 {
             let t = t0 + Duration::from_secs(s.into());
@@ -87,5 +97,11 @@ mod tests {
         }
         let tags: Vec<u8> = ring.snapshot().unwrap().chunks(PACKET).map(|p| p[187]).collect();
         assert_eq!(tags, [1, 2, 16, 56, 17, 57, 18, 58, 19, 59]);
+
+        let end = t0 + Duration::from_secs(9);
+        assert_eq!(ring.buffered(end), Duration::from_secs(3));
+        ring.set_keep(Duration::from_secs(1));
+        ring.push(&packet(PID_VIDEO, true, 20), end + Duration::from_secs(1));
+        assert_eq!(ring.gops.len(), 2);
     }
 }

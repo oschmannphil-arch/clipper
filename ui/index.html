@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>clipper</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<header>
+  <div class="live">
+    <p id="status" role="status"></p>
+    <div class="tools">
+      <button id="pause" class="quiet"></button>
+      <button id="open-settings" class="quiet">Einstellungen</button>
+    </div>
+  </div>
+  <div class="strip-row">
+    <div id="strip" role="img"><div id="fill"></div></div>
+    <button id="save" class="primary">Clip speichern <kbd id="save-key"></kbd></button>
+  </div>
+  <div id="notice" role="alert" hidden></div>
+</header>
+
+<main>
+  <div id="empty" hidden>
+    <h1>Noch keine Clips</h1>
+    <p id="empty-hint"></p>
+  </div>
+  <div id="days"></div>
+</main>
+
+<dialog id="player" aria-labelledby="player-title">
+  <video id="player-video" controls></video>
+  <footer>
+    <h2 id="player-title"></h2>
+    <button id="player-show" class="quiet">Im Ordner zeigen</button>
+    <button id="player-delete" class="quiet danger">Löschen</button>
+    <button id="player-close">Schließen</button>
+  </footer>
+</dialog>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <h2 id="settings-title">Einstellungen</h2>
+  <form>
+    <fieldset>
+      <legend>Clip-Länge</legend>
+      <div class="choices" data-setting="seconds">
+        <label><input type="radio" name="seconds" value="15"><span>15 s</span></label>
+        <label><input type="radio" name="seconds" value="30"><span>30 s</span></label>
+        <label><input type="radio" name="seconds" value="60"><span>1 min</span></label>
+        <label><input type="radio" name="seconds" value="120"><span>2 min</span></label>
+        <label><input type="radio" name="seconds" value="300"><span>5 min</span></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Bilder pro Sekunde</legend>
+      <div class="choices" data-setting="fps">
+        <label><input type="radio" name="fps" value="30"><span>30</span></label>
+        <label><input type="radio" name="fps" value="60"><span>60</span></label>
+        <label><input type="radio" name="fps" value="120"><span>120</span></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Qualität</legend>
+      <div class="choices" data-setting="mbit">
+        <label><input type="radio" name="mbit" value="10"><span>Kleine Dateien</span></label>
+        <label><input type="radio" name="mbit" value="20"><span>Gut</span></label>
+        <label><input type="radio" name="mbit" value="40"><span>Sehr gut</span></label>
+      </div>
+      <p id="memory" class="hint"></p>
+    </fieldset>
+    <div class="row">
+      <span id="hotkey-label">Taste zum Speichern</span>
+      <button type="button" id="hotkey" aria-labelledby="hotkey-label hotkey"></button>
+    </div>
+    <div class="row">
+      <span>Clip-Ordner<span id="dir" class="hint"></span></span>
+      <span class="pair">
+        <button type="button" id="open-folder" class="quiet">Öffnen</button>
+        <button type="button" id="pick-folder">Ändern</button>
+      </span>
+    </div>
+    <p id="settings-error" class="error" role="alert"></p>
+  </form>
+  <footer>
+    <button id="open-log" class="quiet">Protokoll öffnen</button>
+    <button id="settings-close" class="primary" autofocus>Fertig</button>
+  </footer>
+</dialog>
+
+</body>
+</html>

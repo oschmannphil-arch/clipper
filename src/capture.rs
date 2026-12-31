@@ -1,16 +1,48 @@
-use std::io::{self, BufReader, Read};
+use std::fs::File;
+use std::io::{self, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::ring::{PACKET, Ring};
+use crate::settings::Settings;
 
-const BITRATE: &str = "20M";
+static LOG: OnceLock<File> = OnceLock::new();
+
+/// Ohne Konsolenfenster ist diese Datei der einzige Ort, an dem ffmpegs Fehler landen.
+pub fn open_log(file: &Path) {
+    let _ = std::fs::create_dir_all(file.parent().unwrap());
+    if let Ok(file) = File::create(file) {
+        let _ = LOG.set(file);
+    }
+}
+
+pub fn log(message: &str) {
+    if let Some(mut file) = LOG.get() {
+        let _ = writeln!(file, "{} {message}", chrono::Local::now().format("%H:%M:%S"));
+    }
+}
+
+pub enum DetectError {
+    NoFfmpeg,
+    NothingWorks,
+}
 
 /// Eine Aufnahme-Variante: ffmpeg-Argumente für Eingang und Encoder.
 pub struct Video {
     input: String,
     encoder: String,
+}
+
+impl Video {
+    /// Name für die Oberfläche.
+    pub fn name(&self) -> &'static str {
+        [("nvenc", "NVIDIA"), ("amf", "AMD"), ("qsv", "Intel")]
+            .iter()
+            .find(|(codec, _)| self.encoder.contains(codec))
+            .map_or("CPU", |(_, name)| name)
+    }
 }
 
 #[cfg(windows)]
@@ -45,47 +77,58 @@ fn candidates(fps: u32) -> Vec<Video> {
         .into()
 }
 
-fn ffmpeg(args: &str) -> Command {
+pub fn ffmpeg(args: &str) -> Command {
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error"]).args(args.split_whitespace());
     cmd.stdin(Stdio::null());
+    cmd.stderr(LOG.get().and_then(|f| f.try_clone().ok()).map_or(Stdio::null(), Stdio::from));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd
 }
 
 fn works(args: &str) -> io::Result<bool> {
-    let status = ffmpeg(args).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-    Ok(status.success())
+    Ok(ffmpeg(args).stdout(Stdio::null()).status()?.success())
 }
 
 /// Probiert die Varianten echt aus und nimmt die erste, die auf diesem PC läuft.
-pub fn detect(fps: u32) -> Result<Video, String> {
+pub fn detect(fps: u32) -> Result<Video, DetectError> {
     for video in candidates(fps) {
-        let test = format!("{} {} -frames:v 5 -f null -", video.input, video.encoder);
-        if works(&test).map_err(|e| format!("ffmpeg lässt sich nicht starten ({e}). Ist es installiert?"))? {
-            println!("Encoder: {}", video.encoder);
+        log(&format!("Teste {} {}", video.input, video.encoder));
+        let ok = works(&format!("{} {} -frames:v 5 -f null -", video.input, video.encoder)).map_err(|e| {
+            log(&format!("ffmpeg startet nicht: {e}"));
+            DetectError::NoFfmpeg
+        })?;
+        if ok {
+            log("Funktioniert");
             return Ok(video);
         }
     }
-    Err("Keine Aufnahme-Variante funktioniert auf diesem PC.".into())
+    Err(DetectError::NothingWorks)
 }
 
-fn record_args(video: &Video, audio: Option<&str>, fps: u32) -> String {
+fn record_args(video: &Video, audio: Option<&str>, settings: &Settings) -> String {
+    let Settings { fps, mbit, .. } = settings;
     // Beide Eingänge bekommen Systemzeit als Zeitstempel; -isync hält Ton und Bild damit synchron.
     let audio = audio.map_or(String::new(), |a| {
         format!("-use_wallclock_as_timestamps 1 -isync 0 -thread_queue_size 512 {a} -af aresample=async=1 -c:a aac -b:a 192k -ac 2")
     });
     format!(
-        "-use_wallclock_as_timestamps 1 {} {audio} {} -b:v {BITRATE} -maxrate {BITRATE} -bufsize {BITRATE} \
+        "-use_wallclock_as_timestamps 1 {} {audio} {} -b:v {mbit}M -maxrate {mbit}M -bufsize {mbit}M \
          -g {fps} -bf 0 -fps_mode cfr -r {fps} -bsf:v dump_extra -flush_packets 1 -f mpegts pipe:1",
         video.input, video.encoder
     )
 }
 
-/// Nimmt auf, bis ffmpeg endet oder das Audiogerät wegfällt.
-pub fn record(video: &Video, fps: u32, ring: &Mutex<Ring>) -> io::Result<()> {
+/// Nimmt auf, bis `stop` es verlangt, ffmpeg endet oder das Audiogerät wegfällt.
+pub fn record(video: &Video, settings: &Settings, ring: &Mutex<Ring>, stop: impl Fn() -> bool) -> io::Result<()> {
     #[cfg(windows)]
     let loopback = crate::loopback::Loopback::open()
-        .inspect_err(|e| eprintln!("Kein Systemton: {e}"))
+        .inspect_err(|e| log(&format!("Kein Systemton: {e}")))
         .ok();
     #[cfg(windows)]
     let audio = loopback.as_ref().map(|l| l.ffmpeg_input());
@@ -94,12 +137,12 @@ pub fn record(video: &Video, fps: u32, ring: &Mutex<Ring>) -> io::Result<()> {
         let monitor = "-f pulse -i @DEFAULT_MONITOR@";
         let ok = works(&format!("{monitor} -t 0.1 -f null -"))?;
         if !ok {
-            eprintln!("Kein Systemton: PulseAudio/PipeWire nicht erreichbar");
+            log("Kein Systemton: PulseAudio/PipeWire nicht erreichbar");
         }
         ok.then(|| monitor.to_string())
     };
 
-    let mut cmd = ffmpeg(&record_args(video, audio.as_deref(), fps));
+    let mut cmd = ffmpeg(&record_args(video, audio.as_deref(), settings));
     cmd.stdout(Stdio::piped());
     #[cfg(windows)]
     if loopback.is_some() {
@@ -113,9 +156,10 @@ pub fn record(video: &Video, fps: u32, ring: &Mutex<Ring>) -> io::Result<()> {
 
     let result = read_packets(&mut child, ring, || {
         #[cfg(windows)]
-        return loopback.as_ref().is_some_and(|l| l.lost());
-        #[cfg(not(windows))]
-        false
+        if loopback.as_ref().is_some_and(|l| l.lost()) {
+            return true;
+        }
+        stop()
     });
     let _ = child.kill();
     child.wait()?;
