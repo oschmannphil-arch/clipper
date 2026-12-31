@@ -306,6 +306,7 @@ try {
 
   // ---------- Auto-Clips ----------
   await settings();
+  await pick("Was aufnehmen", "auto");
   await main.click('.tab:text-is("Auto-Clips")');
   const flip = (label) => main.click(`input[aria-label="${label}"]`);
   for (const label of ["3 Kills in einer Runde", "Doppel-Kill", "Tor"]) await flip(label);
@@ -313,7 +314,8 @@ try {
   check("Spiele sind verbunden", fs.readFileSync(csConfig, "utf8").includes("127.0.0.1:47810") && rates() === "2,2", rates());
 
   /** Spielt `name` und prüft den Clip, der dabei von selbst entsteht. */
-  const auto = async (name, title, seconds, act) => {
+  const auto = (name, title, seconds, act) => record(name, title, seconds, act).catch((e) => check(`Auto-Clip in ${name}`, false, String(e))).finally(() => game.kill());
+  const record = async (name, title, seconds, act) => {
     await play(name);
     await buffered(14); // Der Clip beginnt zehn Sekunden vor dem Ereignis und soll nur das Spiel zeigen.
     const count = files().length;
@@ -354,16 +356,18 @@ try {
 
   const me = { Name: "Ich", Shortcut: 1, TeamNum: 0 };
   let match;
+  const say = (Event, data) => match?.write(JSON.stringify({ Event, Data: JSON.stringify(data) }));
   const rocket = net.createServer((socket) => { match = socket; socket.on("error", () => {}); }).listen(49125, "127.0.0.1");
+  const ticks = setInterval(() => say("UpdateState", { Game: { bHasTarget: true, bReplay: false, Target: me } }), 500);
   await auto("rocketleague", "Tor", 15, async () => {
-    const say = (Event, data) => match.write(JSON.stringify({ Event, Data: JSON.stringify(data) }));
     await until("Verbindung zu Rocket League", 10, () => match);
-    say("UpdateState", { Game: { bHasTarget: true, bReplay: false, Target: me } });
+    await sleep(1000);
     say("GoalScored", { Scorer: { Name: "Er", Shortcut: 5, TeamNum: 1 } });
     await sleep(2000);
     say("GoalScored", { Scorer: me });
   });
-  match.destroy();
+  clearInterval(ticks);
+  match?.destroy();
   rocket.close();
 
   await main.click("#filters >> text=Auto-Clips");
@@ -373,6 +377,9 @@ try {
   await main.click('.tab:text-is("Auto-Clips")');
   for (const label of ["3 Kills in einer Runde", "Doppel-Kill", "Tor"]) await flip(label);
   await until("Schalter aus", 10, async () => (await state()).settings.auto.on.length === 0);
+  await main.click('.tab:text-is("Aufnahme")');
+  await pick("Was aufnehmen", "monitor:0");
+  await buffered(3);
   check("Spiele sind wieder wie vorher", !fs.existsSync(csConfig) && rates() === "0,0", rates());
 
   // ---------- Letzten Clip für Discord kopieren ----------
