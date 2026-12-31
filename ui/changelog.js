@@ -1,5 +1,12 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.3.2", changes: [
+    "Sperrt der Ransomware-Schutz von Windows den Videos-Ordner, legt clipper die Clips von allein in den Ordner „Clips“ in deinem Benutzerordner.",
+    "Einstellungen lassen sich auch dann ändern, wenn der Clip-Ordner gerade nicht erreichbar ist.",
+  ], en: [
+    "If Windows ransomware protection blocks the Videos folder, clipper now saves to a “Clips” folder in your user folder on its own.",
+    "Settings can be changed even while the clip folder isn't available.",
+  ] },
   { version: "1.3.1", changes: [
     "Die Option HEVC ist weg. Sie sparte nur Speicher, machte nichts flüssiger, und viele Programme spielen solche Clips nicht ab.",
   ], en: [

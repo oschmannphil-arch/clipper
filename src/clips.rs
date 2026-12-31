@@ -193,6 +193,26 @@ pub fn add(
     add_as(dir, game, title, Meta { kind, own: true, ..Meta::default() }, write)
 }
 
+/// Legt den Ordner an und prüft, ob clipper hineinschreiben darf.
+pub fn writable(dir: &Path) -> Result<(), String> {
+    let probe = dir.join(format!(".{}.probe", std::process::id()));
+    let result = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&probe, "")).and_then(|()| std::fs::remove_file(&probe));
+    result.map_err(|e| refused(dir, &e))
+}
+
+/// Erklärt, warum ein Ordner nicht geht. Sperrt ihn der Ransomware-Schutz, meldet Windows
+/// „Datei nicht gefunden“ (2) und nicht „Zugriff verweigert“ (5).
+pub fn refused(dir: &Path, error: &std::io::Error) -> String {
+    let dir = dir.display();
+    if matches!(error.raw_os_error(), Some(2 | 5)) {
+        return say!(
+            "Windows lässt clipper nicht in {dir} schreiben, wahrscheinlich wegen des Ransomware-Schutzes. Wähle unter „Speicher“ einen Ordner außerhalb von Videos, Dokumente und Bilder.",
+            "Windows doesn't let clipper write to {dir}, probably because of its ransomware protection. Under “Storage”, choose a folder outside Videos, Documents and Pictures."
+        );
+    }
+    say!("Der Ordner {dir} lässt sich nicht verwenden: {error}", "The folder {dir} can't be used: {error}")
+}
+
 /// Wie `add`, für Clips ohne Tastendruck.
 pub fn add_auto(dir: &Path, game: Option<&str>, title: &str, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<String, String> {
     let title = format!("{title} {}", chrono::Local::now().format(DATE));
@@ -208,7 +228,7 @@ fn add_as(
 ) -> Result<String, String> {
     let game = Some(safe_name(game.unwrap_or(DESKTOP))).filter(|g| !g.is_empty()).unwrap_or(DESKTOP.into());
     let folder = dir.join(&game);
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    std::fs::create_dir_all(&folder).map_err(|e| refused(&folder, &e))?;
     let extension = if meta.kind == Kind::Screenshot { "png" } else { "mp4" };
     let dated = || format!("{game} {}", chrono::Local::now().format(DATE));
     let title = title.map(safe_name).filter(|t| !t.is_empty()).unwrap_or_else(dated);
@@ -352,7 +372,7 @@ fn remux(input: &OsStr, sound: Sound, out: &Path) -> std::process::Command {
 }
 
 fn write_failed() -> String {
-    t("Die Datei ließ sich nicht schreiben. Ist der Datenträger voll?", "The file couldn't be written. Is the disk full?").into()
+    t("Die Datei ließ sich nicht schreiben. Ist der Datenträger voll oder der Ordner geschützt?", "The file couldn't be written. Is the disk full or the folder protected?").into()
 }
 
 pub fn write_clip(ts: &[Chunk], sound: Sound, out: &Path) -> Result<(), String> {
@@ -428,6 +448,16 @@ mod tests {
             file.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
             id
         }
+    }
+
+    #[test]
+    fn blocked_folder_is_noticed() {
+        let dir = Temp::new("gesperrt");
+        writable(&dir.0.join("neu/Clips")).unwrap();
+        assert_eq!(std::fs::read_dir(dir.0.join("neu/Clips")).unwrap().count(), 0);
+        std::fs::write(dir.0.join("datei"), "").unwrap();
+        assert!(writable(&dir.0.join("datei/Clips")).is_err());
+        assert!(refused(&dir.0, &std::io::Error::from_raw_os_error(2)).contains("Ransomware"));
     }
 
     use std::fs::File;

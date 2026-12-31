@@ -197,7 +197,10 @@ fn suggest(app: State<App>, again: bool) -> Outcome<Suggestion> {
 fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Outcome {
     let new = settings.checked();
     let old = app.settings();
-    allow_playback(&handle, &new.dir)?;
+    if new.dir != old.dir {
+        clips::writable(&new.dir)?;
+        allow_playback(&handle, &new.dir)?;
+    }
     if new.hotkeys() != old.hotkeys() {
         check_hotkeys(&new)?;
         let before = app.taken.lock().unwrap().clone();
@@ -295,10 +298,21 @@ fn pick_music(handle: AppHandle) -> Option<PathBuf> {
 
 /// Die Oberfläche darf nur Dateien aus dem Clip-Ordner laden.
 fn allow_playback(handle: &AppHandle, dir: &Path) -> Outcome {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| e.to_string())
-        .and_then(|()| handle.asset_protocol_scope().allow_directory(dir, true).map_err(|e| e.to_string()))
-        .map_err(|e| say!("Der Ordner {} lässt sich nicht verwenden: {e}", "The folder {} can't be used: {e}", dir.display()))
+    handle.asset_protocol_scope().allow_directory(dir, true).map_err(|e| e.to_string())
+}
+
+/// Der Ransomware-Schutz von Windows sperrt den Videos-Ordner. Liegen dort noch keine Clips, nimmt clipper
+/// von allein einen Ordner, den er nicht schützt.
+fn find_folder(settings: &mut Settings, file: &Path) -> Outcome {
+    clips::writable(&settings.dir).or_else(|refused| {
+        let spare = std::env::home_dir().unwrap_or_default().join("Clips");
+        if settings.dir != Settings::default().dir || !clips::list(&settings.dir).is_empty() || clips::writable(&spare).is_err() {
+            return Err(refused);
+        }
+        capture::log(&format!("{refused} Stattdessen: {}", spare.display()));
+        settings.dir = spare;
+        settings.save(file)
+    })
 }
 
 // ---------- Aufnehmen ----------
@@ -599,7 +613,7 @@ fn cancel_export(app: State<App>) {
 #[tauri::command(async)]
 fn open_folder(app: State<App>) -> Outcome {
     let dir = app.settings().dir;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| clips::refused(&dir, &e))?;
     tauri_plugin_opener::open_path(dir, None::<&str>).map_err(|e| e.to_string())
 }
 
@@ -774,10 +788,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     capture::log(concat!("clipper ", env!("CARGO_PKG_VERSION")));
 
     let settings_file = app.path().app_config_dir()?.join("settings.json");
-    let settings = Settings::load(&settings_file);
+    let mut settings = Settings::load(&settings_file);
     text::set(settings.language);
-    if let Err(e) = allow_playback(&handle, &settings.dir) {
-        capture::log(&e);
+    for result in [find_folder(&mut settings, &settings_file), allow_playback(&handle, &settings.dir)] {
+        if let Err(e) = result {
+            capture::log(&e);
+        }
     }
     let taken = register_hotkeys(&handle, &settings);
 

@@ -26,7 +26,8 @@ und beenden kannst du es dann über das Symbol im Infobereich.
 
 ## Gut zu wissen
 
-- Clips liegen in `Videos\Clips`, ein Ordner pro Spiel.
+- Clips liegen in `Videos\Clips`, ein Ordner pro Spiel. Sperrt der Ransomware-Schutz von Windows den Videos-Ordner, nimmt
+  clipper stattdessen `Clips` in deinem Benutzerordner.
 - Spiele erkennt clipper am Installationsordner (Steam, Epic, Riot und andere) oder daran, dass sie den
   ganzen Bildschirm füllen. Fehlt eins, trag die Programmdatei unter „Eigene Spiele“ ein.
 - Unter „Spiele“ kann jedes Spiel eigene Werte für Auflösung, Bildrate, Qualität und Länge bekommen.

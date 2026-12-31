@@ -141,7 +141,7 @@ impl Recorder {
         if !matches!(*self.status.lock().unwrap(), Status::Recording { .. }) {
             return Err(t("Gerade wird nichts aufgenommen.", "Nothing is being recorded right now.").into());
         }
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| crate::clips::refused(dir, &e))?;
         let path = dir.join(format!("{}{TAPE_SUFFIX}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")));
         let game = self.game();
         let mut tape = self.tape.lock().unwrap();
