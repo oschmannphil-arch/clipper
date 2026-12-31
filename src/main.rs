@@ -663,11 +663,17 @@ fn main() {
         ])
         .on_window_event(|window, event| {
             // Schließen heißt weiter aufnehmen. Beenden geht über das Tray-Menü.
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.state::<App>().editing.load(Ordering::Relaxed)
-            {
-                api.prevent_close();
-                let _ = window.hide();
+            let editing = window.state::<App>().editing.load(Ordering::Relaxed);
+            match event {
+                WindowEvent::CloseRequested { api, .. } if editing => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                // Auch minimiert soll keine Oberfläche Speicher belegen.
+                WindowEvent::Resized(_) if !editing && window.is_minimized().unwrap_or(false) => {
+                    let _ = window.destroy();
+                }
+                _ => {}
             }
         })
         .setup(setup)

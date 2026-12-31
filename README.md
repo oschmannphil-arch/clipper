@@ -19,8 +19,9 @@ Der Installer ist nicht signiert. Zeigt Windows „Der Computer wurde durch Wind
 | Alt + F8 | Screenshot |
 | Alt + F9 | Aufnahme starten und beenden |
 
-Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Schließt du das Fenster, läuft clipper
-weiter. Beenden geht über das Symbol im Infobereich.
+Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Schließt oder
+minimierst du das Fenster, läuft clipper ohne Oberfläche weiter und braucht weniger Arbeitsspeicher. Öffnen
+und beenden kannst du es dann über das Symbol im Infobereich.
 
 ## Gut zu wissen
 

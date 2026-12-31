@@ -317,6 +317,14 @@ try {
   await show();
   await sleep(2500);
   await main.screenshot({ path: "bericht/bibliothek.png" });
+  await browser.close();
+  ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);';
+    [void][Win.M]::ShowWindowAsync((Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').MainWindowHandle, 6)`);
+  await until("Browser nach Minimieren beendet", 30, () => !browsers());
+  await created(".mp4", () => press("F8"));
+  check("Minimiert ohne Browser, Clips gehen weiter", running("clipper") === 1 && running("ffmpeg") === 1);
+  await start();
+  check("Fenster nach Minimieren wieder da", await until("Fenster", 15, windows).then(() => true));
 } catch (error) {
   check("Ablauf", false, error.stack);
   await main?.screenshot({ path: "bericht/abbruch.png" }).catch(() => {});

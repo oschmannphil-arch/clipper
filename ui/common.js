@@ -49,8 +49,11 @@ export async function playAsBlob(event) {
 export function show(view) {
   for (const id of ["library", "settings", "editor"]) $(id).hidden = id !== view;
   document.body.dataset.view = view;
-  invoke("set_editing", { editing: view === "editor" });
+  keepOpen(view === "editor");
 }
+
+/** Sonst beendet clipper die Oberfläche, wenn das Fenster zugeht oder minimiert wird. */
+const keepOpen = (editing) => invoke("set_editing", { editing });
 
 /** Fortschrittsfenster für lange Aufgaben. */
 export async function withJob(title, cancellable, task) {
@@ -58,12 +61,14 @@ export async function withJob(title, cancellable, task) {
   $("job-progress").removeAttribute("value");
   $("job-cancel").hidden = !cancellable;
   $("job").showModal();
+  keepOpen(true);
   try {
     return await task();
   } catch (message) {
     if (message !== "Abgebrochen") toast(String(message));
   } finally {
     $("job").close();
+    keepOpen(document.body.dataset.view === "editor");
   }
 }
 $("job").oncancel = (event) => event.preventDefault();
