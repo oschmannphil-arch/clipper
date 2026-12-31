@@ -1,0 +1,44 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+
+      - run: cargo test --release
+      - run: cargo build --release
+      - run: choco install ffmpeg --no-progress -y
+
+      - name: Clip aufnehmen
+        run: ./tests/smoke.ps1
+
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: testbericht
+          path: bericht
+      - uses: actions/upload-artifact@v7
+        with:
+          name: clipper-windows
+          path: target/release/clipper.exe
