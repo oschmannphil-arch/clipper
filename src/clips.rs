@@ -15,6 +15,8 @@ use crate::settings::{Sound, write_atomic};
 use crate::text::{english, say, t};
 
 const DESKTOP: &str = "Desktop";
+/// Steht im Namen von selbst benannten Clips, daran erkennt sie auch die Oberfläche.
+const DATE: &str = "%Y-%m-%d %H-%M-%S";
 /// Rohdateien laufender Aufnahmen. Ordner mit Punkt am Anfang zeigt die Bibliothek nicht.
 pub const TAPES: &str = ".aufnahme";
 
@@ -36,6 +38,8 @@ struct Meta {
     tags: Vec<String>,
     /// Von clipper selbst angelegt. Nur solche Dateien darf das Speicherlimit löschen.
     own: bool,
+    /// Ohne Tastendruck entstanden.
+    auto: bool,
 }
 
 type Index = BTreeMap<String, Meta>;
@@ -47,14 +51,18 @@ fn index_file(dir: &Path) -> PathBuf {
     dir.join(".clipper.json")
 }
 
-fn read_index(dir: &Path) -> Index {
-    let text = std::fs::read_to_string(index_file(dir)).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or_default()
+/// Ein Fehler beim Lesen darf nicht wie eine leere Bibliothek aussehen, sonst wären beim nächsten Speichern
+/// alle Favoriten und Tags weg.
+fn read_index(dir: &Path) -> std::io::Result<Index> {
+    match std::fs::read_to_string(index_file(dir)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
+        text => Ok(serde_json::from_str(&text?).unwrap_or_default()),
+    }
 }
 
 fn change_index<T>(dir: &Path, change: impl FnOnce(&mut Index) -> T) -> Result<T, String> {
     let _lock = INDEX.lock().unwrap();
-    let mut index = read_index(dir);
+    let mut index = read_index(dir).map_err(|e| say!("Bibliothek nicht lesbar: {e}", "Library not readable: {e}"))?;
     let out = change(&mut index);
     let text = serde_json::to_string_pretty(&index).map_err(|e| e.to_string())?;
     write_atomic(&index_file(dir), &text).map_err(|e| say!("Bibliothek nicht gespeichert: {e}", "Library not saved: {e}"))?;
@@ -71,6 +79,7 @@ pub struct Clip {
     pub kind: Kind,
     pub favorite: bool,
     tags: Vec<String>,
+    auto: bool,
     pub bytes: u64,
     /// Millisekunden seit 1970, wie `Date` in JavaScript sie erwartet.
     created: u64,
@@ -78,10 +87,17 @@ pub struct Clip {
     own: bool,
 }
 
+impl Clip {
+    /// Von allein entstanden, und niemand hat etwas damit gemacht.
+    fn untouched(&self) -> bool {
+        self.auto && self.own && !self.favorite && self.tags.is_empty()
+    }
+}
+
 pub fn list(dir: &Path) -> Vec<Clip> {
     let index = {
         let _lock = INDEX.lock().unwrap();
-        read_index(dir)
+        read_index(dir).unwrap_or_default()
     };
     let mut clips = Vec::new();
     collect(dir, None, &index, &mut clips);
@@ -118,6 +134,7 @@ fn collect(dir: &Path, game: Option<&str>, index: &Index, clips: &mut Vec<Clip>)
             kind: known.kind,
             favorite: known.favorite,
             tags: known.tags,
+            auto: known.auto,
             own: known.own,
             bytes: meta.len(),
             created: created.map_or(0, |t| t.as_millis() as u64),
@@ -173,11 +190,27 @@ pub fn add(
     kind: Kind,
     write: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<String, String> {
+    add_as(dir, game, title, Meta { kind, own: true, ..Meta::default() }, write)
+}
+
+/// Wie `add`, für Clips ohne Tastendruck.
+pub fn add_auto(dir: &Path, game: Option<&str>, title: &str, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<String, String> {
+    let title = format!("{title} {}", chrono::Local::now().format(DATE));
+    add_as(dir, game, Some(&title), Meta { own: true, auto: true, ..Meta::default() }, write)
+}
+
+fn add_as(
+    dir: &Path,
+    game: Option<&str>,
+    title: Option<&str>,
+    meta: Meta,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<String, String> {
     let game = Some(safe_name(game.unwrap_or(DESKTOP))).filter(|g| !g.is_empty()).unwrap_or(DESKTOP.into());
     let folder = dir.join(&game);
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let extension = if kind == Kind::Screenshot { "png" } else { "mp4" };
-    let dated = || format!("{game} {}", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
+    let extension = if meta.kind == Kind::Screenshot { "png" } else { "mp4" };
+    let dated = || format!("{game} {}", chrono::Local::now().format(DATE));
     let title = title.map(safe_name).filter(|t| !t.is_empty()).unwrap_or_else(dated);
 
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -188,7 +221,7 @@ pub fn add(
             let path = free_path(&folder, &title, extension);
             std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
             let id = id_of(dir, &path);
-            index.insert(id.clone(), Meta { kind, own: true, ..Meta::default() });
+            index.insert(id.clone(), meta);
             Ok(id)
         })?
     });
@@ -219,7 +252,8 @@ pub fn rename(dir: &Path, id: &str, title: &str) -> Result<String, String> {
         std::fs::rename(&clip.path, &path).map_err(|e| say!("Nicht umbenannt: {e}", "Not renamed: {e}"))?;
         let new = id_of(dir, &path);
         if let Some(meta) = index.remove(id) {
-            index.insert(new.clone(), meta);
+            // Wer einem Auto-Clip einen Namen gibt, will ihn behalten.
+            index.insert(new.clone(), Meta { auto: false, ..meta });
         }
         Ok(new)
     })?
@@ -243,26 +277,50 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
     change_index(dir, |index| index.remove(id)).map(drop)
 }
 
-/// Löscht die ältesten eigenen Clips endgültig, bis das Limit passt. Der Papierkorb würde keinen Platz
-/// schaffen. Favoriten und fremde Dateien bleiben und zählen nicht mit, der neueste Clip bleibt auch.
+/// Löscht die ältesten eigenen Clips endgültig, bis das Limit passt, unberührte Auto-Clips zuerst. Der
+/// Papierkorb würde keinen Platz schaffen. Favoriten und fremde Dateien bleiben und zählen nicht mit, der neueste Clip bleibt auch.
 pub fn enforce_limit(dir: &Path, limit: u64) -> usize {
     let clips = list(dir);
     let counts = |c: &&Clip| c.own && !c.favorite;
     let mut total: u64 = clips.iter().filter(counts).map(|c| c.bytes).sum();
     let mut gone = Vec::new();
-    for clip in clips.iter().skip(1).rev().filter(counts) {
+    let mut oldest: Vec<&Clip> = clips.iter().skip(1).rev().filter(counts).collect();
+    oldest.sort_by_key(|c| !c.untouched());
+    for clip in oldest {
         if total <= limit {
             break;
         }
-        match std::fs::remove_file(&clip.path) {
-            Ok(()) => {
-                total -= clip.bytes;
-                log(&format!("Speicherlimit: {} gelöscht", clip.id));
-                gone.push(clip.id.clone());
-            }
-            Err(e) => log(&format!("Speicherlimit: {} nicht gelöscht: {e}", clip.id)),
+        let result = std::fs::remove_file(&clip.path);
+        log(&match &result {
+            Ok(()) => format!("Speicherlimit: {} gelöscht", clip.id),
+            Err(e) => format!("Speicherlimit: {} nicht gelöscht: {e}", clip.id),
+        });
+        if result.is_ok() {
+            total -= clip.bytes;
+            gone.push(clip.id.clone());
         }
     }
+    forget(dir, gone)
+}
+
+/// Legt Auto-Clips in den Papierkorb, die älter als `days` sind und mit denen niemand etwas gemacht hat.
+pub fn expire(dir: &Path, days: u32) -> usize {
+    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64);
+    let oldest = now.saturating_sub(days as u64 * 86_400_000);
+    // Ohne lesbares Datum ist `created` null, das ist kein alter Clip.
+    let old = list(dir).into_iter().filter(|c| c.untouched() && c.created > 0 && c.created < oldest);
+    let gone = old.filter(|c| {
+        let result = trash::delete(&c.path);
+        log(&match &result {
+            Ok(()) => format!("Alter Auto-Clip: {} im Papierkorb", c.id),
+            Err(e) => format!("Alter Auto-Clip: {} nicht gelöscht: {e}", c.id),
+        });
+        result.is_ok()
+    });
+    forget(dir, gone.map(|c| c.id).collect())
+}
+
+fn forget(dir: &Path, gone: Vec<String>) -> usize {
     let count = gone.len();
     if count > 0 && let Err(e) = change_index(dir, |index| index.retain(|id, _| !gone.contains(id))) {
         log(&e);
@@ -417,6 +475,41 @@ mod tests {
         });
         assert!(failed.is_err());
         assert_eq!(std::fs::read_dir(dir.join("Desktop")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_untouched_auto_clips_expire() {
+        let t = Temp::new("ablauf");
+        let dir = &t.0;
+        let auto = |title: &str, days: u64| {
+            let id = add_auto(dir, Some("A"), title, |out| std::fs::write(out, "x").map_err(|e| e.to_string())).unwrap();
+            let file = File::options().write(true).open(dir.join(&id)).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400 + 60)).unwrap();
+            id
+        };
+        t.clip("A", "getastet", 100, 9 * 86_400);
+        auto("alt", 7);
+        auto("jung", 6);
+        describe(dir, &auto("favorit", 8), true, vec![]).unwrap();
+        describe(dir, &auto("getaggt", 8), false, vec!["gut".into()]).unwrap();
+        let named = rename(dir, &auto("benannt", 8), "Mein Ass").unwrap();
+        assert!(list(dir).iter().all(|c| c.auto != (c.id == named || c.title == "getastet")));
+        // Ohne lesbare Bibliothek ist nichts als Auto-Clip bekannt, und nichts darf sie überschreiben.
+        let (index, aside) = (index_file(dir), dir.join("weg"));
+        std::fs::rename(&index, &aside).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        assert_eq!(expire(dir, 7), 0);
+        assert!(describe(dir, &named, true, vec![]).is_err());
+        std::fs::remove_dir(&index).unwrap();
+        std::fs::rename(&aside, &index).unwrap();
+
+        // Das Speicherlimit nimmt zuerst unberührte Auto-Clips, auch wenn andere älter sind.
+        let own = list(dir).iter().filter(|c| c.own && !c.favorite).map(|c| c.bytes).sum::<u64>();
+        assert_eq!(enforce_limit(dir, own - 1), 1);
+        assert!(!list(dir).iter().any(|c| c.title.starts_with("alt ")));
+        auto("alt", 7);
+        assert_eq!(expire(dir, 7), 1);
+        assert!(list(dir).len() == 5 && !list(dir).iter().any(|c| c.title.starts_with("alt ")));
     }
 
     #[test]

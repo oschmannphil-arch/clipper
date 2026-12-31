@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const PACKET: usize = 188;
 // Von ffmpegs MPEG-TS-Muxer fest vergeben: erster Stream (Video) = 0x100, PMT = 0x1000.
@@ -28,6 +28,8 @@ pub struct Ring {
     pmt: Vec<u8>,
     gops: VecDeque<(u64, Chunk)>,
     last: u64,
+    /// Wann das letzte Bild kam. Ein minimiertes Spiel liefert keine mehr.
+    seen: Instant,
     /// So weit reicht der letzte Abschnitt mit vollständigen Bildern.
     complete: usize,
     /// Eine neue Aufnahme hat eigene Zeitstempel, also fliegt mit ihrem ersten Bild der alte Inhalt raus.
@@ -60,7 +62,7 @@ fn timestamp(packet: &[u8; PACKET]) -> Option<u64> {
 
 impl Ring {
     pub fn new(keep: Duration) -> Self {
-        Ring { keep, pat: Vec::new(), pmt: Vec::new(), gops: VecDeque::new(), last: 0, complete: 0, fresh: false }
+        Ring { keep, pat: Vec::new(), pmt: Vec::new(), gops: VecDeque::new(), last: 0, seen: Instant::now(), complete: 0, fresh: false }
     }
 
     pub fn set_keep(&mut self, keep: Duration) {
@@ -103,6 +105,7 @@ impl Ring {
         }
         if picture {
             self.last = timestamp(packet).unwrap_or(self.last);
+            self.seen = Instant::now();
             self.complete = self.gops.back().map_or(0, |(_, data)| data.len());
         }
         if keyframe {
@@ -126,8 +129,29 @@ impl Ring {
     /// Abspielbarer TS-Stream der letzten `length`, beginnend mit einem Keyframe.
     /// `None`, solange nichts aufgenommen wurde.
     pub fn snapshot(&self, length: Duration) -> Option<Vec<Chunk>> {
+        self.cut(length, Duration::ZERO)
+    }
+
+    /// `length` lange Szene, die vor `ago` endete, auf den nächsten Keyframe genau. `None`, wenn von ihren
+    /// letzten `least` etwas fehlt, etwa weil die Aufnahme danach neu begonnen hat.
+    pub fn scene(&self, length: Duration, ago: Duration, least: Duration) -> Option<Vec<Chunk>> {
+        let still = self.seen.elapsed();
+        let oldest = between(self.gops.front()?.0, self.last) + still;
+        if oldest < ago + least || still > ago + least {
+            return None;
+        }
+        self.cut((length + ago).saturating_sub(still), ago.saturating_sub(still))
+    }
+
+    /// Von `from` bis `ago` vor dem letzten Bild.
+    fn cut(&self, from: Duration, ago: Duration) -> Option<Vec<Chunk>> {
         let (_, open) = self.gops.back()?;
-        let first = self.gops.iter().rposition(|(start, _)| between(*start, self.last) >= length).unwrap_or(0);
+        let first = self.gops.iter().rposition(|(start, _)| between(*start, self.last) >= from).unwrap_or(0);
+        let after = self.gops.iter().position(|(start, _)| between(*start, self.last) < ago).unwrap_or(self.gops.len());
+        if after < self.gops.len() {
+            let closed = self.gops.range(first..after).map(|(_, data)| data.clone());
+            return (first < after).then(|| std::iter::once(Chunk::new(self.header())).chain(closed).collect());
+        }
         let closed = self.gops.range(first..self.gops.len() - 1).map(|(_, data)| data.clone());
         // Das letzte Bild kommt gerade erst an und wäre abgeschnitten.
         let end = if self.complete == 0 && first == self.gops.len() - 1 { open.len() } else { self.complete };
@@ -180,6 +204,19 @@ mod tests {
         ring.push(&packet(PID_VIDEO, false, t0 + 9.5, 30));
         assert_eq!(tags(&ring, 600), [1, 2, 16, 56, 17, 57, 18, 58, 19, 59]);
         assert_eq!(tags(&ring, 1), [1, 2, 18, 58, 19, 59]);
+        let earlier = |ring: &Ring, length, ago| {
+            let clip = ring.scene(Duration::from_secs_f64(length), Duration::from_secs_f64(ago), Duration::from_secs(1))?;
+            Some(clip.iter().flat_map(|c| c.chunks(PACKET)).map(|p| p[187]).collect::<Vec<_>>())
+        };
+        // Der jüngste Keyframe ist 0,5 s alt, der davor 1,5 s.
+        assert_eq!(earlier(&ring, 1.0, 1.0), Some(vec![1, 2, 17, 57, 18, 58]));
+        assert_eq!(earlier(&ring, 600.0, 2.0), Some(vec![1, 2, 16, 56, 17, 57]));
+        assert_eq!(earlier(&ring, 1.0, 60.0), None);
+        // Drei Sekunden lang kam kein Bild mehr: Die Szene von eben ist im Puffer entsprechend jünger.
+        ring.seen -= Duration::from_secs(3);
+        assert_eq!(earlier(&ring, 1.0, 4.0), Some(vec![1, 2, 17, 57, 18, 58]));
+        assert_eq!(earlier(&ring, 1.0, 1.0), None);
+        ring.seen += Duration::from_secs(3);
 
         // Neue Aufnahme: alter Inhalt bleibt bis zum ersten eigenen Keyframe.
         ring.begin();

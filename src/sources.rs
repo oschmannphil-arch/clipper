@@ -147,7 +147,7 @@ fn window_target(window: &Window, game: Option<String>) -> Option<Target> {
 
 #[cfg(windows)]
 pub use platform::is_key_down;
-pub use platform::{BORDERLESS_WINDOW_CAPTURE, monitors, refresh_rate, windows};
+pub use platform::{BORDERLESS_WINDOW_CAPTURE, monitors, refresh_rate, documents, steam_folder, windows};
 
 #[cfg(windows)]
 #[allow(non_snake_case)]
@@ -158,14 +158,14 @@ mod platform {
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
-    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
         IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
     };
-    use windows_sys::core::w;
+    use windows_sys::core::{PCWSTR, w};
 
     use super::{Monitor, Rect, Window, say};
 
@@ -178,18 +178,29 @@ mod platform {
         String::from_utf16_lossy(&buffer[..end])
     }
 
+    fn registry(root: HKEY, key: PCWSTR, value: PCWSTR) -> Option<String> {
+        let mut buffer = [0u16; 1024];
+        let mut size = size_of_val(&buffer) as u32;
+        let result = unsafe { RegGetValueW(root, key, value, RRF_RT_REG_SZ, null_mut(), buffer.as_mut_ptr().cast(), &mut size) };
+        (result == 0).then(|| text(&buffer))
+    }
+
+    pub fn steam_folder() -> Option<std::path::PathBuf> {
+        registry(HKEY_CURRENT_USER, w!("Software\\Valve\\Steam"), w!("SteamPath")).map(Into::into)
+    }
+
+    /// Auch dann richtig, wenn OneDrive den Ordner verschoben hat.
+    pub fn documents() -> Option<std::path::PathBuf> {
+        let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders");
+        registry(HKEY_CURRENT_USER, key, w!("Personal")).map(Into::into)
+    }
+
     /// Ab Windows 11 lässt sich der gelbe Aufnahmerahmen abschalten.
     pub fn BORDERLESS_WINDOW_CAPTURE() -> bool {
         static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-        *BUILD.get_or_init(|| unsafe {
-            let mut buffer = [0u16; 32];
-            let mut size = size_of::<[u16; 32]>() as u32;
+        *BUILD.get_or_init(|| {
             let key = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE, key, w!("CurrentBuildNumber"), RRF_RT_REG_SZ, null_mut(),
-                buffer.as_mut_ptr().cast(), &mut size,
-            );
-            text(&buffer).parse().unwrap_or(0)
+            registry(HKEY_LOCAL_MACHINE, key, w!("CurrentBuildNumber")).and_then(|build| build.parse().ok()).unwrap_or(0)
         }) >= 20348
     }
 
@@ -338,6 +349,14 @@ mod platform {
 
     pub fn foreground() -> Option<Window> {
         None
+    }
+
+    pub fn steam_folder() -> Option<std::path::PathBuf> {
+        std::env::home_dir().map(|home| home.join(".steam/steam"))
+    }
+
+    pub fn documents() -> Option<std::path::PathBuf> {
+        std::env::home_dir().map(|home| home.join("Documents"))
     }
 
     pub fn refresh(_: &Window) -> Option<Window> {

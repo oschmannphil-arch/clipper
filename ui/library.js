@@ -19,14 +19,15 @@ function day(ms) {
   return new Date(ms).toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 }
 
-/** Automatisch vergebene Namen bestehen aus Spiel und Datum, da reicht die Uhrzeit. */
-const automatic = (clip) => / \d{4}-\d\d-\d\d \d\d-\d\d-\d\d( \(\d+\))?$/.test(clip.title);
-const nameOf = (clip) => (automatic(clip) ? `${clip.game}, ${time(clip.created)}` : clip.title);
+/** Automatisch vergebene Namen enden mit dem Datum, da reicht die Uhrzeit. */
+const stamp = / \d{4}-\d\d-\d\d \d\d-\d\d-\d\d( \(\d+\))?$/;
+const nameOf = (clip) => (stamp.test(clip.title) ? `${clip.title.replace(stamp, "")}, ${time(clip.created)}` : clip.title);
 
 const kinds = [
   ["all", t("Alle"), () => true],
   ["favorite", t("Favoriten"), (c) => c.favorite],
-  ["clip", t("Clips"), (c) => c.kind === "clip"],
+  ["clip", t("Clips"), (c) => c.kind === "clip" && !c.auto],
+  ["auto", t("Auto-Clips"), (c) => c.auto],
   ["recording", t("Aufnahmen"), (c) => c.kind === "recording"],
   ["edit", t("Bearbeitet"), (c) => c.kind === "edit"],
   ["screenshot", t("Screenshots"), (c) => c.kind === "screenshot"],
@@ -97,7 +98,7 @@ function card(clip) {
 function fillCard(node, clip) {
   node.clip = clip;
   node.querySelector(".name").textContent = nameOf(clip);
-  node.querySelector(".meta").textContent = [megabytes(clip.bytes), ...clip.tags].join(", ");
+  node.querySelector(".meta").textContent = [clip.auto && clip.game, megabytes(clip.bytes), ...clip.tags].filter(Boolean).join(", ");
   node.querySelector(".check").checked = chosen.has(clip.id);
   node.classList.toggle("chosen", chosen.has(clip.id));
   drawStar(node.querySelector(".star"), clip.favorite);

@@ -30,11 +30,16 @@ und beenden kannst du es dann über das Symbol im Infobereich.
 - Spiele erkennt clipper am Installationsordner (Steam, Epic, Riot und andere) oder daran, dass sie den
   ganzen Bildschirm füllen. Fehlt eins, trag die Programmdatei unter „Eigene Spiele“ ein.
 - Unter „Spiele“ kann jedes Spiel eigene Werte für Auflösung, Bildrate, Qualität und Länge bekommen.
+- Auto-Clips speichern von allein, wenn etwas passiert. Welche Ereignisse zählen, schaltest du einzeln ein.
+  Counter-Strike 2, League of Legends und Rocket League melden Kills, Tore und Ähnliches über ihre offiziellen
+  Schnittstellen. clipper liest nie den Speicher eines Spiels. Für Counter-Strike 2 legt es eine Datei
+  `gamestate_integration_clipper.cfg` im Spielordner an, für Rocket League setzt es `PacketSendRate` in
+  `TAStatsAPI.ini` (Dokumente) und `DefaultStatsAPI.ini` (Spielordner). Schaltest du alles für das Spiel aus, nimmt es beides zurück.
 - Beim ersten Öffnen misst clipper ein paar Sekunden, was der PC schafft, und schlägt passende Werte vor. Neben
   einem Spiel misst es nie.
 - HEVC macht Puffer und Clips kleiner, braucht aber eine passende Grafikkarte, und nicht jedes Programm spielt es ab.
 - Getrennte Tonspuren für Spiel und Discord brauchen Windows 10 ab Version 2004.
-- Mit Speicherlimit löscht clipper die ältesten eigenen Clips endgültig. Favoriten und fremde Dateien bleiben und
+- Mit Speicherlimit löscht clipper eigene Clips endgültig, erst Auto-Clips, dann die ältesten. Favoriten und fremde Dateien bleiben und
   zählen nicht mit.
 - „Link erstellen“ lädt den Clip zu litterbox.catbox.moe hoch. Dort kann ihn jeder mit dem Link ansehen,
   nach höchstens 3 Tagen ist er weg.
@@ -60,6 +65,7 @@ Linux dient nur zum Entwickeln (X11, PulseAudio, `x11-utils`, `libwebkit2gtk-4.1
 - `src/sources.rs`, `src/games.rs`: Bildschirme, Fenster und Spielerkennung
 - `src/audio.rs`: mischt Spiel, Mikrofon und Discord
 - `src/ring.rs`: Puffer im Arbeitsspeicher
+- `src/reports.rs`, `src/moments.rs`: was Spiele melden und wie daraus Auto-Clips werden
 - `src/clips.rs`: Bibliothek und Speicherlimit
 - `src/edit.rs`, `src/share.rs`: Bearbeiten, Exportieren und Teilen
 - `src/text.rs`, `ui/en.js`: deutsche und englische Texte. `node tests/i18n.mjs` prüft, dass keiner fehlt

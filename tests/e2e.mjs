@@ -2,6 +2,8 @@
 // Nur für Wegwerf-Rechner gedacht: legt Dateien im Benutzerordner an und beendet Programme.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import https from "node:https";
+import net from "node:net";
 import path from "node:path";
 import { chromium } from "playwright-core";
 
@@ -25,7 +27,8 @@ async function until(what, seconds, test) {
   throw new Error(`Zeit abgelaufen: ${what}`);
 }
 
-const ps = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
+// Der Lauf startet in PowerShell 7, und dessen Modulpfad verträgt die alte PowerShell nicht.
+const ps = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8", env: { ...env, PSModulePath: undefined } }).trim();
 const codes = { Alt: 0x12, F7: 0x76, F8: 0x77, F9: 0x78 };
 function press(...keys) {
   return pressAnd("", ...keys);
@@ -140,7 +143,10 @@ execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
 await until("Installation", 60, () => fs.existsSync(app));
 const shortcut = path.join(ps("[Environment]::GetFolderPath('Desktop')"), "clipper.lnk");
 fs.rmSync(shortcut, { force: true });
-execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/P"]); // So ruft die App ihr Update auf
+// So ruft die App ihr Update auf. Dabei läuft sie selbst oder ihr ffmpeg manchmal noch ein paar Sekunden.
+spawn(path.join(path.dirname(app), "ffmpeg.exe"), ["-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2", "-t", "5", "-f", "null", "-"], { stdio: "ignore" });
+await sleep(1000);
+execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/P"], { timeout: 60_000 });
 check("Update legt keine Desktop-Verknüpfung an", !fs.existsSync(shortcut));
 check("ffmpeg liegt neben der App", fs.existsSync(path.join(path.dirname(app), "ffmpeg.exe")));
 const state = () => main.evaluate(() => window.__TAURI__.core.invoke("state"));
@@ -156,6 +162,16 @@ const hevc = path.join(clips, "Desktop", "Alter Clip.mp4");
 fs.mkdirSync(path.dirname(hevc), { recursive: true });
 spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60", "-f", "lavfi", "-i", "sine", "-t", "25",
   "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", "-tag:v", "hvc1", "-c:a", "aac", hevc]);
+
+// Ein Steam-Ordner mit den Spielen, die clipper für Auto-Clips einstellen muss.
+const steam = path.join(env.RUNNER_TEMP, "Steam");
+const csConfig = path.join(steam, "steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/gamestate_integration_clipper.cfg");
+const rlConfigs = [path.join(ps("[Environment]::GetFolderPath('MyDocuments')"), "My Games/Rocket League/TAGame/Config/TAStatsAPI.ini"),
+  path.join(steam, "steamapps/common/rocketleague/TAGame/Config/DefaultStatsAPI.ini")];
+const rates = () => rlConfigs.map((file) => fs.readFileSync(file, "utf8").match(/PacketSendRate=(.*)\r/)[1]).join();
+[csConfig, ...rlConfigs].forEach((file) => fs.mkdirSync(path.dirname(file), { recursive: true }));
+rlConfigs.forEach((file) => fs.writeFileSync(file, "[TAGame.MatchStatsExporter_TA]\r\nPort=49125\r\nPacketSendRate=0\r\n"));
+ps(`[void](New-Item 'HKCU:\\Software\\Valve\\Steam' -Force); Set-ItemProperty 'HKCU:\\Software\\Valve\\Steam' SteamPath '${steam.replaceAll("\\", "/")}'`);
 
 let game;
 try {
@@ -217,18 +233,22 @@ try {
   check("Aufnahme mit Start und Stopp", info.seconds >= 5 && !info.errors, info);
 
   // ---------- Spiel erkennen ----------
-  const folder = path.join(env.RUNNER_TEMP, "steamapps", "common", "Test Spiel");
-  fs.mkdirSync(folder, { recursive: true });
   const ffplay = ps("(Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName");
-  fs.copyFileSync(ffplay, path.join(folder, "testspiel.exe"));
-  game = spawn(path.join(folder, "testspiel.exe"), ["-loglevel", "error", "-window_title", "Test Spiel Fenster", "-f", "lavfi", "-i", "testsrc2=s=800x450:r=30"],
-    { stdio: "ignore", env: { ...env, SDL_RENDER_DRIVER: "software", SDL_AUDIODRIVER: "dummy" } });
-  await sleep(3000);
-  ps("(New-Object -ComObject WScript.Shell).AppActivate('Test Spiel Fenster')");
-  await until("Spiel erkannt", 20, async () => (await state()).game === "Test Spiel");
+  /** Startet ein Programm, das für clipper aussieht wie das Spiel `name` aus Steam. */
+  const play = async (name) => {
+    const folder = path.join(steam, "steamapps", "common", name);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.copyFileSync(ffplay, path.join(folder, "testspiel.exe"));
+    game = spawn(path.join(folder, "testspiel.exe"), ["-loglevel", "error", "-window_title", `${name} Fenster`, "-f", "lavfi", "-i", "testsrc2=s=800x450:r=30"],
+      { stdio: "ignore", env: { ...env, SDL_RENDER_DRIVER: "software", SDL_AUDIODRIVER: "dummy" } });
+    await sleep(3000);
+    ps(`(New-Object -ComObject WScript.Shell).AppActivate('${name} Fenster')`);
+    await until(`${name} erkannt`, 20, async () => (await state()).game === name);
+    await sleep(3000);
+    await until(`${name} wird aufgenommen`, 60, async () => (await state()).status.state === "recording" && (await state()).buffered < 8);
+  };
+  await play("Test Spiel");
   check("Spiel erkannt", true);
-  await sleep(3000);
-  await until("Spiel wird aufgenommen", 60, async () => (await state()).status.state === "recording" && (await state()).buffered < 8);
   await buffered(10);
   file = await created(".mp4", () => press("F8"));
   info = probe(file);
@@ -283,6 +303,77 @@ try {
   await pick("Was aufnehmen", "monitor:0");
   await buffered(3);
   check("Nach dem Spiel gelten wieder die normalen Werte", (await state()).active.fps === 60);
+
+  // ---------- Auto-Clips ----------
+  await settings();
+  await main.click('.tab:text-is("Auto-Clips")');
+  const flip = (label) => main.click(`input[aria-label="${label}"]`);
+  for (const label of ["3 Kills in einer Runde", "Doppel-Kill", "Tor"]) await flip(label);
+  await until("Schalter an", 10, async () => (await state()).settings.auto.on.length === 3);
+  check("Spiele sind verbunden", fs.readFileSync(csConfig, "utf8").includes("127.0.0.1:47810") && rates() === "2,2", rates());
+
+  /** Spielt `name` und prüft den Clip, der dabei von selbst entsteht. */
+  const auto = async (name, title, seconds, act) => {
+    await play(name);
+    await buffered(14); // Der Clip beginnt zehn Sekunden vor dem Ereignis und soll nur das Spiel zeigen.
+    const count = files().length;
+    const clip = await created(".mp4", act);
+    await sleep(3000);
+    const [info, still] = [probe(clip), stills(clip)];
+    const right = path.basename(clip).startsWith(title) && path.basename(path.dirname(clip)) === name;
+    check(`Auto-Clip in ${name}`, right && files().length === count + 1 && Math.abs(info.seconds - seconds) < 3 && info.audio === 4 && still.ms_zusammen < 1000 && !info.errors,
+      { clip: path.basename(clip), ...info, ...still, erwartet: seconds });
+    game.kill();
+    await until("Spiel zu", 20, async () => (await state()).game === null);
+  };
+
+  await auto("Counter-Strike Global Offensive", "Dreifach-Kill", 19, async () => {
+    const send = (kills, phase = "live", steamid = "1") => fetch("http://127.0.0.1:47810", { method: "POST", body: JSON.stringify({
+      provider: { steamid: "1" }, round: { phase }, player: { steamid, state: { health: 100, round_kills: kills, round_killhs: 0 }, match_stats: { mvps: 0 } } }) });
+    for (const [kills, pause] of [[0, 500], [1, 2000], [2, 2000], [3, 1000]]) { await send(kills); await sleep(pause); }
+    await send(5, "live", "2"); // tot, schaut jetzt einem anderen zu
+  });
+
+  const pfx = path.resolve("test.pfx");
+  ps(`$c = New-SelfSignedCertificate -DnsName localhost -CertStoreLocation Cert:/CurrentUser/My;
+    [void](Export-PfxCertificate $c '${pfx}' -Password (ConvertTo-SecureString test -AsPlainText -Force) -CryptoAlgorithmOption AES256_SHA256)`);
+  const events = [];
+  const league = https.createServer({ pfx: fs.readFileSync(pfx), passphrase: "test" }, (request, response) =>
+    response.end(JSON.stringify(request.url.endsWith("activeplayername") ? "Ich#EUW" : { Events: events }))).listen(2999, "127.0.0.1");
+  await auto("League of Legends", "Doppel-Kill", 19, async () => {
+    const kill = (EventName, KillerName, more) => events.push({ EventID: events.length, EventName, KillerName, Assisters: [], ...more });
+    kill("ChampionKill", "Gegner");
+    await sleep(5000);
+    kill("ChampionKill", "Ich");
+    await sleep(4000);
+    kill("ChampionKill", "Ich");
+    kill("Multikill", "Ich", { KillStreak: 2 });
+  });
+  league.closeAllConnections();
+  league.close();
+
+  const me = { Name: "Ich", Shortcut: 1, TeamNum: 0 };
+  let match;
+  const rocket = net.createServer((socket) => { match = socket; socket.on("error", () => {}); }).listen(49125, "127.0.0.1");
+  await auto("rocketleague", "Tor", 15, async () => {
+    const say = (Event, data) => match.write(JSON.stringify({ Event, Data: JSON.stringify(data) }));
+    await until("Verbindung zu Rocket League", 10, () => match);
+    say("UpdateState", { Game: { bHasTarget: true, bReplay: false, Target: me } });
+    say("GoalScored", { Scorer: { Name: "Er", Shortcut: 5, TeamNum: 1 } });
+    await sleep(2000);
+    say("GoalScored", { Scorer: me });
+  });
+  match.destroy();
+  rocket.close();
+
+  await main.click("#filters >> text=Auto-Clips");
+  check("Auto-Clips haben einen eigenen Bereich", (await main.locator(".clip").count()) === 3, await main.locator(".clip .name").allTextContents());
+  await main.screenshot({ path: "bericht/auto-clips.png" });
+  await settings();
+  await main.click('.tab:text-is("Auto-Clips")');
+  for (const label of ["3 Kills in einer Runde", "Doppel-Kill", "Tor"]) await flip(label);
+  await until("Schalter aus", 10, async () => (await state()).settings.auto.on.length === 0);
+  check("Spiele sind wieder wie vorher", !fs.existsSync(csConfig) && rates() === "0,0", rates());
 
   // ---------- Letzten Clip für Discord kopieren ----------
   fs.utimesSync(hevc, new Date(), new Date());

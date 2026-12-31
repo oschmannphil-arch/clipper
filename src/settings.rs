@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -115,6 +115,16 @@ impl Default for Audio {
     }
 }
 
+/// Clips, die ohne Tastendruck entstehen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Auto {
+    /// Eingeschaltete Auslöser, zum Beispiel `cs.3` für drei Kills in einer Runde.
+    pub on: BTreeSet<String>,
+    /// Nach so vielen Tagen löscht clipper Auto-Clips wieder, 0 = nie.
+    pub days: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -138,6 +148,7 @@ pub struct Settings {
     /// Programme, die der Nutzer selbst als Spiel eingetragen hat (Dateiname der .exe).
     pub games: Vec<String>,
     pub audio: Audio,
+    pub auto: Auto,
     pub sound: bool,
     pub overlay: bool,
     pub dir: PathBuf,
@@ -170,6 +181,7 @@ impl Default for Settings {
             profiles: BTreeMap::new(),
             games: Vec::new(),
             audio: Audio::default(),
+            auto: Auto::default(),
             sound: true,
             overlay: true,
             dir: std::env::home_dir().unwrap_or_default().join("Videos").join("Clips"),

@@ -4,6 +4,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -11,6 +12,7 @@ use serde::Serialize;
 
 use crate::audio::Hub;
 use crate::capture::{self, DetectError};
+use crate::moments::Report;
 use crate::ring::{PACKET, Ring, starts_picture};
 use crate::settings::{Codec, Encoder, Settings, Source};
 use crate::sources::{self, Grab, Target, Watcher};
@@ -59,11 +61,13 @@ pub struct Recorder {
     last_picture: Mutex<Option<Instant>>,
     tape: Mutex<Option<Tape>>,
     on_tape_cut: Box<dyn Fn(FinishedTape) + Send + Sync>,
+    /// Was für Auto-Clips infrage kommt.
+    reports: Sender<Report>,
 }
 
 impl Recorder {
     /// `on_tape_cut` bekommt Aufnahmen, die ohne Zutun des Nutzers enden, etwa weil das Spiel zu ist.
-    pub fn new(settings: Settings, on_tape_cut: impl Fn(FinishedTape) + Send + Sync + 'static) -> Self {
+    pub fn new(settings: Settings, reports: Sender<Report>, on_tape_cut: impl Fn(FinishedTape) + Send + Sync + 'static) -> Self {
         Recorder {
             ring: Mutex::new(Ring::new(Duration::from_secs(settings.buffer_seconds()))),
             settings: Arc::new(Mutex::new(settings)),
@@ -76,6 +80,7 @@ impl Recorder {
             last_picture: Mutex::new(None),
             tape: Mutex::new(None),
             on_tape_cut: Box::new(on_tape_cut),
+            reports,
         }
     }
 
@@ -284,7 +289,7 @@ impl Recorder {
     fn record(&self, video: &capture::Video, settings: &Settings, target: &Target, epoch: u64) -> std::io::Result<()> {
         let (width, height) = capture::output_size(target.rect, settings.resolution);
         let (mut child, start) = capture::spawn(video, settings, height)?;
-        let _hub = Hub::start(start, target.pid, &self.settings, child.stdin.take().unwrap());
+        let _hub = Hub::start(start, target.pid, &self.settings, &self.reports, child.stdin.take().unwrap());
         let out = child.stdout.take().unwrap();
         *self.child.lock().unwrap() = Some(child);
         self.ring.lock().unwrap().begin();
@@ -362,7 +367,7 @@ mod tests {
     /// Die Oberfläche fragt jede Sekunde. Wartet sie dabei, verliert die Aufnahme Bilder.
     #[test]
     fn watching_never_blocks_questions() {
-        let recorder = Arc::new(Recorder::new(Settings::default(), |_| {}));
+        let recorder = Arc::new(Recorder::new(Settings::default(), std::sync::mpsc::channel().0, |_| {}));
         let watcher = recorder.clone();
         std::thread::spawn(move || watcher.watch());
         let (start, mut longest) = (Instant::now(), Duration::ZERO);

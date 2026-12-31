@@ -5,8 +5,10 @@ mod capture;
 mod clips;
 mod edit;
 mod games;
+mod moments;
 mod overlay;
 mod recorder;
+mod reports;
 mod ring;
 mod settings;
 mod share;
@@ -29,6 +31,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use clips::Kind;
+use moments::Moment;
 use recorder::{FinishedTape, Recorder, Status};
 use settings::{Encoder, Settings, Sound, Source};
 use text::{say, t};
@@ -128,6 +131,8 @@ struct Choices {
     microphones: Vec<String>,
     /// Spiele, von denen es schon Clips gibt.
     games: Vec<String>,
+    /// Installierte Spiele, die sich für Auto-Clips erst verbinden lassen müssen.
+    connectable: Vec<&'static str>,
 }
 
 #[tauri::command(async)]
@@ -137,7 +142,7 @@ fn choices(app: State<App>) -> Choices {
     for window in &mut windows {
         window.exe = games::file_name(&window.exe).to_string();
     }
-    Choices { monitors: sources::monitors(), windows, outputs, microphones, games: clips::games(&app.settings().dir) }
+    Choices { monitors: sources::monitors(), windows, outputs, microphones, games: clips::games(&app.settings().dir), connectable: reports::installed() }
 }
 
 #[derive(Clone, Serialize)]
@@ -214,6 +219,9 @@ fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Outco
         let result = if new.autostart { launch.enable() } else { launch.disable() };
         result.map_err(|e| say!("Autostart nicht geändert: {e}", "Autostart not changed: {e}"))?;
     }
+    if new.auto.on != old.auto.on {
+        reports::connect(&new.auto.on)?;
+    }
     let picture = app.recorder.active().picture();
     *app.recorder.settings.lock().unwrap() = new.clone();
     app.recorder.fit_buffer();
@@ -228,7 +236,7 @@ fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Outco
         refresh_tray(&handle);
     }
     let saved = new.save(&app.settings_file);
-    if new.limit_gb != old.limit_gb || new.dir != old.dir {
+    if new.limit_gb != old.limit_gb || new.dir != old.dir || new.auto.days != old.auto.days {
         tidy(&new);
     }
     saved
@@ -354,6 +362,9 @@ fn take_open(app: State<App>) -> Option<String> {
 }
 
 fn tidy(settings: &Settings) {
+    if settings.auto.days > 0 {
+        clips::expire(&settings.dir, settings.auto.days);
+    }
     if settings.limit_gb > 0 {
         clips::enforce_limit(&settings.dir, settings.limit_gb as u64 * 1_000_000_000);
     }
@@ -391,6 +402,24 @@ fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
         });
         let message = say!("Clip gespeichert, {}", "Clip saved, {}", length_name(have.as_secs_f64().round() as u64));
         finish(&handle, Kind::Clip, result, message);
+    });
+}
+
+fn save_moment(handle: &AppHandle, moment: Moment) {
+    let app = handle.state::<App>();
+    let (length, ago) = moment.span(Instant::now());
+    // Pausiert oder gerade neu gestartet: Dann gibt es von dem Moment nichts.
+    let Some(ts) = app.recorder.ring.lock().unwrap().scene(length, ago, moments::AFTER) else {
+        capture::log(&format!("Auto-Clip {}: nicht mehr im Puffer", moment.title));
+        return;
+    };
+    let game = app.recorder.game();
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        let app = handle.state::<App>();
+        let _one_at_a_time = app.saving.lock().unwrap();
+        let result = clips::add_auto(&app.settings().dir, game.as_deref(), moment.title, |out| clips::write_clip(&ts, Sound::All, out));
+        finish(&handle, Kind::Clip, result, say!("Auto-Clip gespeichert: {}", "Auto clip saved: {}", moment.title));
     });
 }
 
@@ -754,10 +783,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         capture::log(&e);
     }
     let taken = register_hotkeys(&handle, &settings);
-    let dir = settings.dir.clone();
 
     let cut = handle.clone();
-    let recorder = Arc::new(Recorder::new(settings, move |tape| {
+    let (reports, incoming) = std::sync::mpsc::channel();
+    let recorder = Arc::new(Recorder::new(settings.clone(), reports.clone(), move |tape| {
         let handle = cut.clone();
         std::thread::spawn(move || store_tape(&handle, tape));
     }));
@@ -804,8 +833,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let watcher = recorder.clone();
     std::thread::spawn(move || watcher.watch());
+    std::thread::spawn(move || {
+        // Ein Update des Spiels setzt seine Einstellungen zurück, und beim Ausschalten kann etwas liegen bleiben.
+        if let Err(e) = reports::connect(&settings.auto.on) {
+            capture::log(&e);
+        }
+        clips::rescue_tapes(&settings.dir);
+        tidy(&settings);
+    });
+    let listener = recorder.clone();
+    std::thread::spawn(move || reports::watch(&listener, &reports));
+    let (h, judge) = (handle.clone(), recorder.clone());
+    std::thread::spawn(move || moments::watch(incoming, &judge, |moment| save_moment(&h, moment)));
     std::thread::spawn(move || recorder.run());
-    std::thread::spawn(move || clips::rescue_tapes(&dir));
     let h = handle.clone();
     std::thread::spawn(move || {
         let hardware = capture::hardware();

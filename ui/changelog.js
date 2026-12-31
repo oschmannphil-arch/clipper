@@ -1,5 +1,18 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.2.0", changes: [
+    "Auto-Clips: clipper speichert von allein, wenn etwas passiert. Was zählt, schaltest du einzeln ein, ab Werk ist alles aus.",
+    "Counter-Strike 2 meldet Mehrfach-Kills, Kopfschüsse, MVP und Bombe, League of Legends Kills, Ace, Drache und Baron, Rocket League Tore, Paraden und mehr.",
+    "In jedem Spiel kann clipper auf laute Momente reagieren: wenn du, deine Freunde in Discord oder das Spiel plötzlich laut werden.",
+    "Mehrere Kills in einer Runde ergeben einen Clip, nicht vier. Auto-Clips haben einen eigenen Bereich und verschwinden auf Wunsch nach einigen Tagen.",
+    "Updates bleiben nicht mehr stehen, wenn clipper noch nicht ganz beendet ist.",
+  ], en: [
+    "Auto clips: clipper saves on its own when something happens. You turn on what counts, everything is off by default.",
+    "Counter-Strike 2 reports multi-kills, headshots, MVP and the bomb, League of Legends kills, aces, dragon and Baron, Rocket League goals, saves and more.",
+    "In any game clipper can react to loud moments: when you, your friends on Discord or the game suddenly get loud.",
+    "Several kills in one round make one clip, not four. Auto clips have their own area and can disappear after a few days if you like.",
+    "Updates no longer get stuck when clipper hasn't fully closed yet.",
+  ] },
   { version: "1.1.0", changes: [
     "Kein Dauerruckeln mehr: Stellte Windows während der Aufnahme die Uhr nach, hingen danach alle Clips.",
     "clipper kann messen, was dein PC flüssig schafft, und schlägt Auflösung und Bildrate passend zum Monitor vor.",

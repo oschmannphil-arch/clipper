@@ -2,7 +2,7 @@ import { $, attempt, el, english, invoke, keyName, lengthName, megabytes, show, 
 
 let view = null;
 let tab = t("Aufnahme");
-let choices = { monitors: [], windows: [], outputs: [], microphones: [], games: [] };
+let choices = { monitors: [], windows: [], outputs: [], microphones: [], games: [], connectable: null };
 let refreshState = async () => {};
 
 export function init(refresh) { refreshState = refresh; }
@@ -191,6 +191,35 @@ function gameRows(s) {
   return rows;
 }
 
+/** Auslöser für Auto-Clips. Die Schlüssel kennt auch src/reports.rs und src/moments.rs. */
+function autoRows(s) {
+  const { on, days } = s.auto;
+  const set = (key, yes) => change((now) => ({ auto: { ...now.auto, on: yes ? [...now.auto.on, key] : now.auto.on.filter((k) => k !== key) } }));
+  const group = (title, hint, ...items) => el("div", { className: "group" }, el("h2", {}, title), el("p", { className: "hint" }, hint),
+    el("div", { className: "switches" }, ...items.map(([key, label, off]) => toggle(label, on.includes(key), (yes) => set(key, yes), null, !!off && !on.includes(key)))));
+  const restart = (key) => t(choices.connectable && !choices.connectable.includes(key)
+    ? "Auf diesem PC nicht gefunden."
+    : "Starte das Spiel einmal neu, nachdem du hier etwas eingeschaltet hast.");
+  const mic = s.audio.mic_on ? "" : t(" Für deine eigene Reaktion muss unter „Ton“ das Mikrofon an sein.");
+  const buffer = view.buffer_seconds < 30 ? t` Dein Puffer hält nur ${lengthName(view.buffer_seconds)}, längere Momente passen nicht ganz hinein.` : "";
+  return [
+    el("p", { className: "lead" }, t("Passiert etwas davon, speichert clipper von allein: ab 10 Sekunden davor bis 5 Sekunden danach. Was zusammengehört, wird ein Clip.") + buffer),
+    group(t("Jedes Spiel"), t("Klappt auch, wenn ein Spiel nichts meldet, etwa VALORANT oder Fortnite. clipper hört erst kurz zu, was bei dir normal laut ist.") + mic,
+      ["any.mic", t("Laute Reaktion"), !s.audio.mic_on], ["any.discord", t("Discord rastet aus")], ["any.game", t("Lauter Moment im Spiel")]),
+    group("Counter-Strike 2", restart("cs."),
+      ["cs.2", t("2 Kills in einer Runde")], ["cs.3", t("3 Kills in einer Runde")], ["cs.4", t("4 Kills in einer Runde")], ["cs.5", t("5 Kills in einer Runde")],
+      ["cs.headshot", t("Kopfschuss")], ["cs.mvp", t("MVP der Runde")], ["cs.bomb", t("Bombe gelegt oder entschärft, egal von wem")]),
+    group("League of Legends", t("Bei Drache und Baron reicht es, wenn du geholfen hast."),
+      ["lol.1", t("Kill")], ["lol.2", t("Doppel-Kill")], ["lol.3", t("Dreifach-Kill")], ["lol.4", t("Vierfach-Kill")], ["lol.5", t("Fünffach-Kill")],
+      ["lol.first", t("First Blood")], ["lol.ace", t("Ace")], ["lol.epic", t("Drache oder Baron")]),
+    group("Rocket League", restart("rl."),
+      ["rl.goal", t("Tor")], ["rl.save", t("Parade")], ["rl.demo", t("Abriss")], ["rl.crossbar", t("Lattentreffer")], ["rl.end", t("Spielende")]),
+    select(t("Auto-Clips löschen"), [...new Set([0, 7, 30, days])].map((n) => [n, n ? t`nach ${n} Tagen` : t("Nie")]), days,
+      (value) => change((now) => ({ auto: { ...now.auto, days: Number(value) } })),
+      t("Sie landen im Papierkorb. Favoriten, umbenannte Clips und solche mit Tags bleiben.")),
+  ];
+}
+
 const section = (title, ...rows) => ({ title, rows });
 
 const encoderNames = [["auto", t("Automatisch")], ["nvenc", "NVIDIA (NVENC)"], ["amf", "AMD (AMF)"], ["qsv", "Intel (Quick Sync)"], ["cpu", "CPU"]];
@@ -237,6 +266,7 @@ function draw() {
         value: s.games.join(", "), placeholder: t("spiel.exe"), ariaLabel: t("Eigene Spiele"),
         onchange: (e) => change({ games: e.target.value.split(",").map((g) => g.trim()).filter(Boolean) }),
       }), t("Trag die Programmdatei ein, falls clipper ein Spiel nicht erkennt."))),
+    section(t("Auto-Clips"), ...autoRows(s)),
     section(t("Tasten"),
       ...shortcutRows(s),
       optionalKey(t("Aufnahme starten und beenden"), s.record_key, (record_key) => change({ record_key })),
@@ -268,8 +298,8 @@ function draw() {
         type: "number", min: 0, max: 100000, value: s.limit_gb, ariaLabel: t("Speicherlimit in GB"),
         onchange: (e) => change({ limit_gb: Math.max(0, Math.round(Number(e.target.value)) || 0) }),
       }), "GB"), t(s.limit_gb
-        ? "Ist das Limit erreicht, löscht clipper die ältesten Clips endgültig. Favoriten bleiben und zählen nicht mit."
-        : "0 heißt kein Limit. Mit Limit löscht clipper die ältesten Clips endgültig, Favoriten bleiben."))),
+        ? "Ist das Limit erreicht, löscht clipper endgültig, erst Auto-Clips, dann die ältesten. Favoriten bleiben und zählen nicht mit."
+        : "0 heißt kein Limit. Mit Limit löscht clipper endgültig, erst Auto-Clips, dann die ältesten. Favoriten bleiben."))),
     section(t("Programm"),
       select(t("Sprache"), [["de", "Deutsch"], ["en", "English"]], s.language, async (language) => {
         await change({ language });
@@ -295,10 +325,12 @@ function draw() {
     return button;
   });
   const focused = document.activeElement?.classList.contains("tab");
+  const label = $("settings").contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
   $("settings").replaceChildren(
     el("nav", { className: "tabs", ariaLabel: t("Bereiche der Einstellungen") }, ...tabs),
     el("div", { className: "rows" }, ...sections.find(({ title }) => title === tab).rows));
   if (focused) $("settings").querySelector('.tab[aria-current="true"]').focus();
+  else if (label) $("settings").querySelector(`[aria-label="${CSS.escape(label)}"]`)?.focus({ preventScroll: true });
   $("settings").scrollTop = top;
 }
 

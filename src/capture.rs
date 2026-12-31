@@ -504,7 +504,7 @@ mod tests {
                 codec,
             };
             let (mut child, start) = spawn(&video, &settings, 180).unwrap();
-            let _hub = crate::audio::Hub::start(start, None, &Arc::new(Mutex::new(settings.clone())), child.stdin.take().unwrap());
+            let _hub = crate::audio::Hub::start(start, None, &Arc::new(Mutex::new(settings.clone())), &std::sync::mpsc::channel().0, child.stdin.take().unwrap());
             let mut ring = crate::ring::Ring::new(Duration::from_secs(60));
             let _ = read_packets(child.stdout.take().unwrap(), |packet| {
                 ring.push(packet);
