@@ -1,0 +1,11 @@
+name: Bildtakt messen
+on: push
+permissions: {}
+jobs:
+  messung:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: choco install ffmpeg -y --no-progress | Select-Object -Last 2
+      - run: python messung.py
