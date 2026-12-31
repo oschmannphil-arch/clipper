@@ -1,5 +1,10 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.4.0", changes: [
+    "HEVC-Clips lassen sich in clipper ansehen und bearbeiten, ohne dass du etwas aus dem Microsoft Store brauchst.",
+  ], en: [
+    "You can watch and edit HEVC clips in clipper without anything from the Microsoft Store.",
+  ] },
   { version: "1.3.0", changes: [
     "Auto-Clips für fünf weitere Spiele: Overwatch, Marvel Rivals, VALORANT, Dota 2 und KovaaK's.",
     "In Overwatch, Marvel Rivals und VALORANT erkennt clipper deine Kills im aufgenommenen Bild. Das Spiel selbst fasst es nicht an.",

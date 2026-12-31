@@ -323,6 +323,26 @@ pub fn render(
     result
 }
 
+/// Wandelt einen HEVC-Clip zum Ansehen in H.264 um, höchstens 1080p mit 60 Bildern pro Sekunde.
+pub fn preview(clip: &Path, out: &Path, job: &Job, progress: &dyn Fn(f64)) -> Result<(), String> {
+    let seconds = info(clip)?.seconds;
+    let mut cmd = ffmpeg("-y -i");
+    background(&mut cmd);
+    let args = "-map 0:v:0 -map 0:a:0? -vf scale=-2:min(ih\\,1080) -fpsmax 60 -c:v libx264 -preset ultrafast -crf 23 \
+                -maxrate 16M -bufsize 32M -g 60 -pix_fmt yuv420p -c:a copy -movflags +faststart -f mp4";
+    cmd.arg(clip).args(args.split_whitespace()).arg(out);
+    job.run(cmd, seconds, progress)
+}
+
+/// Speichert ein Bild vom Anfang eines Clips als JPEG.
+pub fn thumbnail(clip: &Path, out: &Path) -> Result<(), String> {
+    let mut cmd = ffmpeg("-y -ss 0.1 -i");
+    background(&mut cmd);
+    cmd.arg(clip).args(["-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4", "-c:v", "mjpeg", "-f", "mjpeg"]).arg(out);
+    let status = cmd.status().map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(t("Diese Datei enthält kein lesbares Video.", "This file has no readable video.").into()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +367,32 @@ mod tests {
         assert_eq!(budget(50.0, 30.0, 1440).unwrap().2, 1440);
         assert!(budget(10.0, 3600.0, 1080).is_err());
         assert_eq!(tempo(0.2), "atempo=0.5,atempo=0.5,atempo=0.800000");
+    }
+
+    #[test]
+    fn prepares_hevc_for_viewing() {
+        let dir = std::env::temp_dir().join(format!("clipper-hevc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (clip, small, out) = (dir.join("a.mp4"), dir.join("b.mp4"), dir.join("fertig.part"));
+        let make = |size: &str, file: &Path| {
+            let mut cmd = ffmpeg(&format!("-y -f lavfi -i testsrc2=s={size}:r=120 -f lavfi -i sine -t 1 -c:v libx265 -preset ultrafast"));
+            cmd.args(["-x265-params", "log-level=error", "-c:a", "aac"]).arg(file);
+            assert!(cmd.status().expect("ffmpeg fehlt").success());
+        };
+        make("2560x1440", &clip);
+        make("640x360", &small);
+        let view = |clip: &Path| {
+            preview(clip, &out, &Job::default(), &|_| {}).unwrap();
+            let info = info(&out).unwrap();
+            assert!((info.seconds - 1.0).abs() < 0.1 && !info.hevc && info.audio_tracks == 1, "{info:?}");
+            (info.width, info.height, info.fps)
+        };
+        assert_eq!(view(&clip), (1920, 1080, 60.0));
+        assert_eq!(view(&small), (640, 360, 60.0));
+        thumbnail(&clip, &out).unwrap();
+        assert!(std::fs::read(&out).unwrap().starts_with(&[0xff, 0xd8]));
+        assert!(thumbnail(&dir.join("fehlt.mp4"), &out).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Rendert wirklich: zwei Clips, einer davon in Zeitlupe und ohne Ton, dazu Text und Musik.

@@ -17,6 +17,7 @@ mod sources;
 mod text;
 mod update;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -296,8 +297,14 @@ fn pick_music(handle: AppHandle) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Die Oberfläche darf nur Dateien aus dem Clip-Ordner laden.
+/// Bilder und umgewandelte Kopien von HEVC-Clips. Der Ordner wird geleert, wenn das Fenster zugeht.
+fn preview_dir(handle: &AppHandle) -> PathBuf {
+    handle.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("clipper")).join("preview")
+}
+
+/// Die Oberfläche darf nur Dateien aus dem Clip-Ordner und ihre Vorschau laden.
 fn allow_playback(handle: &AppHandle, dir: &Path) -> Outcome {
+    let _ = handle.asset_protocol_scope().allow_directory(preview_dir(handle), false);
     std::fs::create_dir_all(dir)
         .map_err(|e| e.to_string())
         .and_then(|()| handle.asset_protocol_scope().allow_directory(dir, true).map_err(|e| e.to_string()))
@@ -529,7 +536,8 @@ fn export(handle: AppHandle, project: edit::Project) -> Outcome<String> {
     render(&handle, &project)
 }
 
-fn render(handle: &AppHandle, project: &edit::Project) -> Outcome<String> {
+/// Lässt immer nur eine lange Aufgabe zu und meldet ihren Fortschritt.
+fn with_job<T>(handle: &AppHandle, task: impl FnOnce(&edit::Job, &dyn Fn(f64)) -> Outcome<T>) -> Outcome<T> {
     let app = handle.state::<App>();
     let job = Arc::new(edit::Job::default());
     {
@@ -539,17 +547,54 @@ fn render(handle: &AppHandle, project: &edit::Project) -> Outcome<String> {
         }
         *slot = Some(job.clone());
     }
-    let dir = app.settings().dir;
+    let result = task(&job, &|p| {
+        let _ = handle.emit_to("main", "progress", p);
+    });
+    *app.job.lock().unwrap() = None;
+    result
+}
+
+fn render(handle: &AppHandle, project: &edit::Project) -> Outcome<String> {
+    let dir = handle.state::<App>().settings().dir;
     let find = |id: &str| clips::find(&dir, id).map(|c| c.path);
     let first = project.segments.first().map_or("", |s| s.clip.as_str());
     let game = first.split_once('/').map(|(game, _)| game.to_string());
-    let progress = |p: f64| {
-        let _ = handle.emit_to("main", "progress", p);
-    };
-    let write = |out: &Path| edit::render(project, find, out, &job, &progress);
-    let result = clips::add(&dir, game.as_deref(), Some(&project.title), Kind::Edit, write);
-    *app.job.lock().unwrap() = None;
-    result
+    with_job(handle, |job, progress| {
+        let write = |out: &Path| edit::render(project, find, out, job, progress);
+        clips::add(&dir, game.as_deref(), Some(&project.title), Kind::Edit, write)
+    })
+}
+
+/// Erzeugt die Vorschau `end` zu einem Clip, falls es sie noch nicht gibt.
+fn cached(handle: &AppHandle, id: &str, end: &str, write: impl FnOnce(&Path, &Path) -> Outcome) -> Outcome<PathBuf> {
+    let clip = clips::find(&handle.state::<App>().settings().dir, id)?;
+    let mut hash = DefaultHasher::new();
+    (&clip.path, clip.bytes).hash(&mut hash);
+    let dir = preview_dir(handle);
+    let file = dir.join(format!("{:016x}.{end}", hash.finish()));
+    if !file.exists() {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let part = dir.join(format!("{:016x}.{end}.part", hash.finish()));
+        let done = write(&clip.path, &part).and_then(|()| std::fs::rename(&part, &file).map_err(|e| e.to_string()));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        done?;
+    }
+    Ok(file)
+}
+
+#[tauri::command(async)]
+fn preview_clip(handle: AppHandle, id: String) -> Outcome<PathBuf> {
+    cached(&handle, &id, "mp4", |clip, out| with_job(&handle, |job, progress| edit::preview(clip, out, job, progress)))
+}
+
+#[tauri::command(async)]
+fn thumbnail(handle: AppHandle, id: String) -> Outcome<PathBuf> {
+    // Nacheinander, sonst startet eine volle Bibliothek Dutzende ffmpeg auf einmal.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    cached(&handle, &id, "jpg", edit::thumbnail)
 }
 
 /// Größer nimmt Discord ohne Abo nicht an.
@@ -779,6 +824,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let settings_file = app.path().app_config_dir()?.join("settings.json");
     let settings = Settings::load(&settings_file);
     text::set(settings.language);
+    let _ = std::fs::remove_dir_all(preview_dir(&handle)); // nach einem Absturz
     if let Err(e) = allow_playback(&handle, &settings.dir) {
         capture::log(&e);
     }
@@ -880,7 +926,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             state, choices, set_settings, set_paused, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
-            rename_clip, describe_clip, delete_clips, show_clip, copy_clip, upload_clip, clip_info, export,
+            rename_clip, describe_clip, delete_clips, show_clip, copy_clip, upload_clip, clip_info, export, preview_clip, thumbnail,
             cancel_export, open_folder, open_log, check_update, install_update, set_editing, suggest, take_open
         ])
         .on_window_event(|window, event| {
@@ -894,6 +940,9 @@ fn main() {
                 // Auch minimiert soll keine Oberfläche Speicher belegen.
                 WindowEvent::Resized(_) if !editing && window.is_minimized().unwrap_or(false) => {
                     let _ = window.destroy();
+                }
+                WindowEvent::Destroyed => {
+                    let _ = std::fs::remove_dir_all(preview_dir(window.app_handle()));
                 }
                 _ => {}
             }

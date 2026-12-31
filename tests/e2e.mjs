@@ -460,6 +460,26 @@ try {
   await until("Kopie in der Zwischenablage", 15, () => clipboard() === path.basename(file));
   check("Ein schon kleiner Clip wird direkt kopiert", files().length === count);
 
+  // ---------- HEVC ansehen, obwohl der WebView hier keine Erweiterung dafür hat ----------
+  await show();
+  const plays = await main.evaluate(() => document.createElement("video").canPlayType('video/mp4; codecs="hvc1.1.6.L123.B0"'));
+  const previews = path.join(env.LOCALAPPDATA, "dev.clipper.desktop", "preview");
+  const converted = () => (fs.existsSync(previews) ? fs.readdirSync(previews) : []).filter((f) => f.endsWith(".mp4")).length;
+  const tile = main.locator(".clip", { has: main.locator('.name:text-is("Alter Clip")') });
+  await until("Vorschaubild", 20, () => tile.locator("video").getAttribute("poster"));
+  check("HEVC-Clip hat ein Bild und wird noch nicht umgewandelt", plays === "" && converted() === 0, { plays, umgewandelt: converted() });
+  await tile.locator(".open").click();
+  const picture = (id) => main.evaluate((id) => { const v = document.querySelector(id); return v?.videoWidth === 1280 && v.readyState >= 2 && v.duration; }, id);
+  const watched = Date.now();
+  const long = await until("HEVC-Wiedergabe", 60, () => picture("#player-media video"));
+  check("HEVC-Clip spielt in der App", Math.abs(long - 25) < 0.5, { sekunden: long, wartezeit_ms: Date.now() - watched });
+  await main.screenshot({ path: "bericht/hevc.png" });
+  await main.click("#player-edit");
+  await main.waitForSelector("#editor:not([hidden])");
+  await until("HEVC im Editor", 20, () => picture("#preview"));
+  check("HEVC-Clip im Editor, nur einmal umgewandelt", converted() === 1 && files().length === count);
+  await main.click("#editor-back");
+
   // ---------- Bibliothek und Editor ----------
   await show();
   await main.fill("#search", "test spiel");
@@ -569,6 +589,7 @@ try {
   ps("[void](Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').CloseMainWindow()");
   await until("Browser beendet", 30, () => !browsers());
   check("Schließen beendet nur die Oberfläche", running("clipper") === 1 && running("ffmpeg") === 1);
+  check("Umgewandelte Kopien sind wieder weg", !fs.existsSync(previews));
   await start();
   await buffered(1);
   await show();

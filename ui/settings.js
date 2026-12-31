@@ -1,4 +1,4 @@
-import { $, attempt, el, english, invoke, keyName, lengthName, megabytes, show, t, toast } from "./common.js";
+import { $, attempt, el, english, invoke, keyName, lengthName, megabytes, playsHevc, show, t, toast } from "./common.js";
 
 let view = null;
 let tab = t("Aufnahme");
@@ -150,10 +150,9 @@ const qualities = [["low", t("Niedrig")], ["medium", t("Mittel")], ["high", t("H
 const rates = (fps) => [...new Set([30, 60, 120, fps])].sort((a, b) => a - b);
 
 function codecRow(s) {
-  const plays = document.createElement("video").canPlayType('video/mp4; codecs="hvc1.1.6.L123.B0"');
   let hint = t("Puffer und Clips werden rund ein Drittel kleiner. Nicht jedes Programm spielt sie ab.");
   if (view.encoders && !view.hevc) hint = t("Dafür fehlt eine passende Grafikkarte.");
-  else if (!plays) hint = t("Windows kann solche Clips hier noch nicht abspielen. Dafür gibt es im Microsoft Store die HEVC-Videoerweiterungen.");
+  else if (!playsHevc) hint = t("Puffer und Clips werden rund ein Drittel kleiner. Zum Ansehen wandelt clipper sie kurz um, andere Programme brauchen dafür die HEVC-Videoerweiterungen aus dem Microsoft Store.");
   return toggle(t("Kleinere Clips mit HEVC"), s.codec === "hevc", (on) => change({ codec: on ? "hevc" : "h264" }), hint, !view.hevc && s.codec !== "hevc");
 }
 

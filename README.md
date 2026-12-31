@@ -43,7 +43,8 @@ und beenden kannst du es dann über das Symbol im Infobereich.
   steht. Zeigt das Spiel nach deinem Tod die Sicht des Gegners, kann auch mal ein fremder Kill einen Clip auslösen.
 - Beim ersten Öffnen misst clipper ein paar Sekunden, was der PC schafft, und schlägt passende Werte vor. Neben
   einem Spiel misst es nie.
-- HEVC macht Puffer und Clips kleiner, braucht aber eine passende Grafikkarte, und nicht jedes Programm spielt es ab.
+- HEVC macht Puffer und Clips kleiner, braucht aber eine passende Grafikkarte, und nicht jedes Programm spielt es ab. Fehlt Windows
+  die HEVC-Erweiterung, wandelt clipper den Clip beim Öffnen in eine Kopie zum Ansehen um. Sie verschwindet mit dem Fenster.
 - Getrennte Tonspuren für Spiel und Discord brauchen Windows 10 ab Version 2004.
 - Mit Speicherlimit löscht clipper eigene Clips endgültig, erst Auto-Clips, dann die ältesten. Favoriten und fremde Dateien bleiben und
   zählen nicht mit.
