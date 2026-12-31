@@ -26,6 +26,9 @@ function noticeFor({ status, settings: s, taken, update }) {
   if (status.state === "recording" && s.encoder !== "auto" && s.encoder !== status.encoder) {
     return `${settings.encoderName(s.encoder)} läuft auf diesem PC nicht. clipper nimmt solange mit der CPU auf.`;
   }
+  if (status.state === "recording" && status.encoder === "cpu" && status.width * status.height * s.fps > 1920 * 1080 * 60) {
+    return "Die Aufnahme läuft über die CPU und kann so ruckeln. Nimm höchstens 1080p mit 60 Bildern.";
+  }
   return update ? `Version ${update.version} ist da.` : null;
 }
 

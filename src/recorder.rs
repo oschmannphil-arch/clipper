@@ -244,12 +244,18 @@ impl Recorder {
         let picture = || *self.last_picture.lock().unwrap() = video.steady.then(Instant::now);
         picture();
         let mut running = false;
+        let (mut frames, mut since) = (0, Instant::now());
         capture::read_packets(out, |packet| {
             if self.epoch.load(Ordering::Relaxed) != epoch {
                 return false;
             }
             if starts_picture(packet) {
                 picture();
+                frames += 1;
+            }
+            if since.elapsed() > Duration::from_secs(60) {
+                capture::log(&format!("{:.0} von {} Bildern pro Sekunde", frames as f64 / since.elapsed().as_secs_f64(), settings.fps));
+                (frames, since) = (0, Instant::now());
             }
             let (keyframe, header) = {
                 let mut ring = self.ring.lock().unwrap();

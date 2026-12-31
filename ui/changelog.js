@@ -1,5 +1,10 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.0.7", changes: [
+    "Flüssigere Clips bei hohen Bildraten: clipper umgeht eine Bremse in Windows, die Bilder ausgelassen hat.",
+    "ffmpeg bekommt Vorrang, wenn ein Spiel die CPU auslastet.",
+    "Ein Hinweis erscheint, wenn die Aufnahme über die CPU läuft und die Einstellungen dafür zu hoch sind.",
+  ] },
   { version: "1.0.6", changes: [
     "„Was ist neu“ zeigt die Änderungen aller Versionen, bei einem Update schon vor dem Installieren.",
     "Updates legen keine Desktop-Verknüpfung mehr an. Beim ersten Installieren kannst du sie ankreuzen.",

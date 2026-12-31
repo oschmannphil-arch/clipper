@@ -26,6 +26,9 @@ pub fn log(message: &str) {
     }
 }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Programm ohne aufblitzendes Konsolenfenster.
 pub fn command(program: &str) -> Command {
     #[allow(unused_mut)]
@@ -33,7 +36,6 @@ pub fn command(program: &str) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
@@ -117,11 +119,13 @@ fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
         let args = format!("-f x11grab -framerate {fps} -video_size {w}x{h} -i {display}+{x},{y}");
         return vec![Input { label: "x11", args, gpu: false, scale, steady: true }];
     }
+    // Verlangt man so viele Bilder, wie der Monitor Hertz hat, liefert Windows oft nur die Hälfte.
+    // Deshalb doppelt so viele, `-fps_mode vfr` behält davon höchstens `-r`.
     let gfx = |handle: String| Input {
         label: "gfx",
         args: format!(
-            "-f lavfi -i gfxcapture={handle}:max_framerate={fps}:width={}:height={}:resize_mode=scale_aspect",
-            size.0, size.1
+            "-r {fps} -f lavfi -i gfxcapture={handle}:max_framerate={}:width={}:height={}:resize_mode=scale_aspect",
+            fps * 2, size.0, size.1
         ),
         gpu: true,
         scale: false,
@@ -254,7 +258,8 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Chi
     let tracks: &[&str] = if settings.audio.separate { &["mix", "game", "mic", "discord"] } else { &["mix"] };
     // -xerror: ohne Bild, etwa nach dem Sperrbildschirm, soll ffmpeg enden statt nur Ton aufzunehmen.
     let mut args = format!(
-        "-xerror -copyts -use_wallclock_as_timestamps 1 {} {} ",
+        "-xerror -copyts {} {} {} ",
+        if video.steady { "-use_wallclock_as_timestamps 1" } else { "" },
         video.input,
         crate::audio::FFMPEG_INPUT
     );
@@ -271,7 +276,13 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Chi
     }
     let start = Instant::now();
     let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
-    let zero = format!("setpts=PTS-{:.6}/TB,trim=start=0", epoch + LEAD);
+    let zero = epoch + LEAD;
+    let zero = if video.steady {
+        format!("setpts=PTS-{zero:.6}/TB,trim=start=0")
+    } else {
+        // `-r` am Eingang verwirft die Zeitstempel der Quelle.
+        format!("settb=1/1000000,setpts=(time(0)-{zero:.6})/TB,trim=start=0")
+    };
     let sync = if video.steady { format!("-fps_mode cfr -r {}", settings.fps) } else { "-fps_mode vfr".into() };
     args += &format!(
         "{} -b:v {kbit}k -maxrate {kbit}k -bufsize {kbit}k -g {} -force_key_frames expr:gte(t,n_forced) -bf 0 {sync} \
@@ -283,7 +294,14 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Chi
         },
         settings.fps * 2,
     );
-    let child = ffmpeg(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let mut cmd = ffmpeg(&args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Sonst kommt ffmpeg zu spät dran, wenn das Spiel die CPU auslastet.
+        cmd.creation_flags(CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+    let child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     Ok((child, start))
 }
 
@@ -329,7 +347,7 @@ mod tests {
         let run = |steady: bool, source: &str| {
             let video = Video {
                 label: String::new(),
-                input: format!("-f lavfi -i {source}"),
+                input: format!("{} -f lavfi -i {source}", if steady { "" } else { "-r 30" }),
                 output: format!("-vf format=yuv420p {}", encoder_args(Encoder::Cpu)),
                 steady,
                 encoder: Encoder::Cpu,
@@ -351,7 +369,7 @@ mod tests {
             let text = String::from_utf8_lossy(&null.stderr).to_string();
             let frames: f64 = text.rsplit("frame=").next().and_then(|t| t.split_whitespace().next()?.parse().ok()).unwrap();
             let expected = (info.seconds - if steady { 0.0 } else { 2.0 }) * 30.0;
-            assert!(frames > expected * 0.85, "{frames} von {expected} Bildern");
+            assert!(frames > expected * 0.85 && frames < expected * 1.1, "{frames} von {expected} Bildern");
             for track in 0..4 {
                 let pcm = ffmpeg("-i").arg(&file).args(["-map", &format!("0:a:{track}"), "-f", "s16le", "-"]).output().unwrap();
                 let seconds = pcm.stdout.len() as f64 / (RATE * 4) as f64;
@@ -361,6 +379,6 @@ mod tests {
         };
         use crate::audio::RATE;
         run(true, "testsrc2=s=320x180:r=30,realtime");
-        run(false, "testsrc2=s=320x180:r=30,realtime,select=lt(t\\,1)+gt(t\\,3)");
+        run(false, "testsrc2=s=320x180:r=48,realtime,select=lt(t\\,1)+gt(t\\,3)");
     }
 }
