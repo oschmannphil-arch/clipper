@@ -71,7 +71,10 @@ function probe(file) {
 
 // ---------- Installieren und starten ----------
 
-const setup = fs.readdirSync("target/release/bundle/nsis").find((f) => f.endsWith("-setup.exe"));
+const version = fs.readFileSync("Cargo.toml", "utf8").match(/^version = "(.+)"/m)[1];
+const setups = fs.readdirSync("target/release/bundle/nsis").filter((f) => f.endsWith("-setup.exe"));
+const [setup] = setups;
+if (setups.length !== 1 || !setup.includes(`_${version}_`)) throw new Error(`Falsche Installer: ${setups}`);
 execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
 await until("Installation", 60, () => fs.existsSync(app));
 check("ffmpeg liegt neben der App", fs.existsSync(path.join(path.dirname(app), "ffmpeg.exe")));

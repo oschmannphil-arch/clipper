@@ -38,7 +38,10 @@ jobs:
 
       - run: cargo test --release
       - name: Installer bauen
-        run: npx --yes @tauri-apps/cli@2.13.1 build --config tauri.release.json
+        # Im Cache liegt noch der Installer der vorigen Version.
+        run: |
+          if (Test-Path target/release/bundle) { Remove-Item target/release/bundle -Recurse }
+          npx --yes @tauri-apps/cli@2.13.1 build --config tauri.release.json
 
       - name: Installierte App bedienen
         run: |
