@@ -1,3 +1,4 @@
+; In tauri.release.json steht nur eine Sprache. Bei mehreren fragt das Deinstallieren nach, und Updates bleiben stehen.
 ; Nur die Desktop-Verknüpfung, die man beim Installieren selbst ankreuzt.
 
 !macro NSIS_HOOK_PREFINISHPAGE

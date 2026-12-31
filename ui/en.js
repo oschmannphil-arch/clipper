@@ -112,7 +112,7 @@ export default {
   "Kill": "Kill", "Doppel-Kill": "Double kill", "Dreifach-Kill": "Triple kill", "Vierfach-Kill": "Quadra kill", "Fünffach-Kill": "Penta kill",
   "Sechsfach-Kill": "Hexa kill", "Sieg": "Victory", "{} an": "{} on", "Aus": "Off",
   "Trag in Steam unter „Eigenschaften“ von Dota 2 die Startoption -gamestateintegration ein und starte das Spiel neu, sonst meldet es nichts.": "In Steam, open Dota 2's “Properties”, add the launch option -gamestateintegration and restart the game, otherwise it won't report anything.",
-  "clipper liest die Einblendung rechts im Bild. Dort muss DOUBLE!, TRIPLE! und so weiter stehen, in anderen Sprachen erkennt es nichts.": "clipper reads the banner on the right of the screen. It has to say DOUBLE!, TRIPLE! and so on, other languages aren't recognized.",
+  "Klappt nur, wenn die Kills im Spiel auf Englisch angezeigt werden: clipper liest rechts im Bild DOUBLE!, TRIPLE! und so weiter.": "Only works if the game shows kills in English: clipper reads DOUBLE!, TRIPLE! and so on at the right of the screen.",
   "clipper erkennt die Namen, die nach einem Kill unter dem Fadenkreuz stehen. Hast du nur geholfen, zählt das wie im Spiel mit.": "clipper recognizes the names shown below the crosshair after a kill. If you only helped, it counts too, just like in the game.",
   "clipper erkennt deine Kills an der gelben Umrandung oben rechts. Alle Kills einer Runde ergeben einen Clip, solange höchstens 30 Sekunden dazwischen liegen.": "clipper recognizes your kills by the yellow outline at the top right. All kills in a round make one clip as long as there are no more than 30 seconds between them.",
   "First Blood": "First Blood", "Ace": "Ace", "Drache oder Baron": "Dragon or Baron",

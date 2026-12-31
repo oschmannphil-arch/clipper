@@ -234,7 +234,7 @@ function autoRows(s) {
       ["kovaak.run", t("Ganzes Szenario")]),
     group("League of Legends", t("Bei Drache und Baron reicht es, wenn du geholfen hast."),
       ...kills("lol", 1, 5), ["lol.first", t("First Blood")], ["lol.ace", t("Ace")], ["lol.epic", t("Drache oder Baron")]),
-    group("Marvel Rivals", t("clipper liest die Einblendung rechts im Bild. Dort muss DOUBLE!, TRIPLE! und so weiter stehen, in anderen Sprachen erkennt es nichts."),
+    group("Marvel Rivals", t("Klappt nur, wenn die Kills im Spiel auf Englisch angezeigt werden: clipper liest rechts im Bild DOUBLE!, TRIPLE! und so weiter."),
       ...kills("mr", 2, 6)),
     group("Overwatch", t("clipper erkennt die Namen, die nach einem Kill unter dem Fadenkreuz stehen. Hast du nur geholfen, zählt das wie im Spiel mit."),
       ...kills("ow", 1, 5)),
