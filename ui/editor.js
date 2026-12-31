@@ -201,8 +201,8 @@ function drawTexts() {
       ...[["top", "Oben"], ["middle", "Mitte"], ["bottom", "Unten"]].map(([value, label]) => el("option", { value, selected: t.position === value }, label)));
     return el("div", { className: "text" },
       el("input", { value: t.text, ariaLabel: "Text", placeholder: "Dein Text", oninput: (e) => { t.text = e.target.value; tick(); } }),
-      el("div", { className: "pair" }, number("start", "Von"), number("end", "bis"), place),
-      el("button", { className: "quiet danger", onclick: () => { texts.splice(i, 1); drawTexts(); tick(); } }, "Entfernen"));
+      el("div", { className: "pair" }, number("start", "Von"), number("end", "bis")),
+      el("div", { className: "pair" }, place, el("button", { className: "quiet danger", onclick: () => { texts.splice(i, 1); drawTexts(); tick(); } }, "Entfernen")));
   }));
 }
 $("add-text").onclick = () => {

@@ -28,11 +28,20 @@ async function until(what, seconds, test) {
 const ps = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
 const codes = { Alt: 0x12, F8: 0x77, F9: 0x78 };
 function press(...keys) {
+  return pressAnd("", ...keys);
+}
+/** Drückt Tasten und führt danach im selben PowerShell-Prozess `after` aus. */
+function pressAnd(after, ...keys) {
   const events = [...keys.map((k) => `[Win.K]::keybd_event(${codes[k]},0,0,[UIntPtr]::Zero)`),
     "Start-Sleep -Milliseconds 60", ...keys.reverse().map((k) => `[Win.K]::keybd_event(${codes[k]},0,2,[UIntPtr]::Zero)`)];
-  ps(`Add-Type -Namespace Win -Name K -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'; ${events.join("; ")}`);
+  return ps(`Add-Type -Namespace Win -Name K -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr w, System.Text.StringBuilder s, int n);'; ${events.join("; ")}; ${after}`);
 }
 const running = (name) => Number(ps(`@(Get-Process ${name} -ErrorAction Ignore).Count`));
+// Nur die WebView-Prozesse von clipper, andere Programme benutzen denselben Namen.
+const browsers = () => Number(ps("@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object CommandLine -Match 'dev.clipper.desktop').Count"));
+const memory = (label) => console.log(`       ${label}: ${ps("Get-Process clipper, ffmpeg, msedgewebview2 -ErrorAction Ignore | Group-Object Name | ForEach-Object { $_.Name + ' ' + [int](($_.Group | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB) + ' MB privat, ' + [int](($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB) + ' MB gesamt' }").replaceAll("\r\n", "; ")}`);
 const kill = (name) => spawnSync("taskkill", ["/F", "/IM", `${name}.exe`]);
 
 function files(kind = ".mp4") {
@@ -65,16 +74,24 @@ execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
 await until("Installation", 60, () => fs.existsSync(app));
 check("ffmpeg liegt neben der App", fs.existsSync(path.join(path.dirname(app), "ffmpeg.exe")));
 
-let browser, main, overlay;
-async function start(...args) {
+let browser, main;
+/** Startet clipper oder holt das Fenster, wenn es schon läuft. */
+async function start() {
+  launch();
+  await connect();
+}
+function launch(...args) {
   // Ohne den PATH des Testrechners, damit wirklich das mitgelieferte ffmpeg läuft.
   const child = spawn(app, args, { detached: true, stdio: "ignore", env: { ...env, PATH: `${env.SystemRoot}\\System32`, Path: undefined,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" } });
   child.unref();
-  browser = await until("WebView2", 60, () => chromium.connectOverCDP("http://127.0.0.1:9222").catch(() => null));
+}
+async function connect() {
+  let reason;
+  browser = await until("WebView2", 60, () => chromium.connectOverCDP("http://127.0.0.1:9222", { timeout: 10000 }).catch((e) => { reason = e; }))
+    .catch(() => { throw new Error(`Keine Verbindung zur Oberfläche: ${reason}`); });
   const page = (test) => until("Fenster", 30, () => browser.contexts()[0].pages().find((p) => test(p.url())));
-  overlay = await page((url) => url.includes("overlay"));
-  main = await page((url) => !url.includes("overlay") && url.startsWith("http"));
+  main = await page((url) => url.startsWith("http"));
   main.setDefaultTimeout(15000);
   main.on("pageerror", (e) => check("Fehler in der Oberfläche", false, e.message));
 }
@@ -98,18 +115,23 @@ try {
   check("Bildschirm gefunden", choices.monitors.length >= 1, { ...choices, windows: choices.windows.map((w) => w.title) });
 
   // ---------- Clips, Screenshot, Aufnahme ----------
+  await main.click('.tab:text-is("Tasten")');
   await main.fill('input[aria-label="Länge in Sekunden"] >> nth=0', "10");
   await main.press('input[aria-label="Länge in Sekunden"] >> nth=0', "Enter");
+  await main.click('.tab:text-is("Aufnahme")');
   await main.click("text=720p");
   await until("neue Auflösung", 60, async () => (await state()).status.height === 720);
   await buffered(12);
   await show();
 
-  let file = await created(".mp4", () => press("F8"));
+  let shown;
+  let file = await created(".mp4", () => {
+    shown = pressAnd(`$t = New-Object Text.StringBuilder 200; foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', $null); if ($w -ne [IntPtr]::Zero) { [void][Win.K]::GetWindowText($w, $t, 200); break }; Start-Sleep -Milliseconds 30 }; $t.ToString()`, "F8");
+  });
   let info = probe(file);
   check("F8 speichert 10 s in 720p mit vier Tonspuren", info.seconds >= 9 && info.seconds < 13 && info.height === 720 && info.audio === 4 && !info.errors, info);
   await until("Kachel", 10, () => main.locator(".clip").count());
-  check("Einblendung", (await overlay.textContent("#message")).startsWith("Clip gespeichert"), await overlay.textContent("#message"));
+  check("Einblendung", shown.startsWith("Clip gespeichert"), shown);
   const F9 = await created(".mp4", () => press("F9"));
   check("F9 speichert mehr als F8", probe(F9).seconds > info.seconds, probe(F9).seconds);
 
@@ -214,11 +236,13 @@ try {
   await settings();
   await main.screenshot({ path: "bericht/einstellungen.png" });
   const run = () => ps("(Get-ItemProperty HKCU:/Software/Microsoft/Windows/CurrentVersion/Run).clipper");
+  await main.click('.tab:text-is("Programm")');
   await row("Mit Windows starten").locator("input").click();
   await until("Autostart an", 10, () => run().includes("--tray"));
   await row("Mit Windows starten").locator("input").click();
   await until("Autostart aus", 10, () => run() === "");
   check("Autostart an und aus", true);
+  await main.click('.tab:text-is("Tasten")');
   await row("Aufnahme starten und beenden").locator(".key").click();
   await main.keyboard.press("F8");
   await sleep(400);
@@ -238,14 +262,26 @@ try {
   kill("clipper");
   await sleep(2500);
   check("Kein ffmpeg bleibt übrig", running("ffmpeg") === 0);
-  await start("--tray");
+  launch("--tray");
+  const windows = () => Number(ps("@(Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').Count"));
   await until("gerettete Aufnahme", 40, () => files().length === before + 1);
   check("Aufnahme nach Absturz gerettet", !probe(files()[0]).errors, probe(files()[0]));
-  const visible = () => ps("(Get-Process clipper).MainWindowTitle") === "clipper";
-  check("Startet unsichtbar im Infobereich", !visible());
-  spawnSync(app, [], { timeout: 10000 });
-  await until("Fenster nach zweitem Start", 15, visible);
+  check("Startet unsichtbar und ohne Browser im Infobereich", !windows() && !browsers());
+  await sleep(15000);
+  await created(".mp4", () => press("F8"));
+  check("Speichert auch ohne Fenster", true);
+  memory("Arbeitsspeicher im Hintergrund");
+  await start();
+  await until("Fenster nach zweitem Start", 15, windows);
   check("Zweiter Start holt das Fenster", true);
+  await buffered(3);
+  memory("Arbeitsspeicher mit offenem Fenster");
+  await browser.close();
+  ps("[void](Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').CloseMainWindow()");
+  await until("Browser beendet", 30, () => !browsers());
+  check("Schließen beendet nur die Oberfläche", running("clipper") === 1 && running("ffmpeg") === 1);
+  await start();
+  await buffered(1);
   await show();
   await sleep(2500);
   await main.screenshot({ path: "bericht/bibliothek.png" });

@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{ffmpeg, log};
+use crate::ring::Chunk;
 use crate::settings::write_atomic;
 
 const DESKTOP: &str = "Desktop";
@@ -277,9 +278,11 @@ fn remux(input: &OsStr, out: &Path) -> std::process::Command {
 
 const WRITE_FAILED: &str = "Die Datei ließ sich nicht schreiben. Ist der Datenträger voll?";
 
-pub fn write_clip(ts: &[u8], out: &Path) -> Result<(), String> {
+pub fn write_clip(ts: &[Chunk], out: &Path) -> Result<(), String> {
     let mut child = remux(OsStr::new("pipe:0"), out).stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let written = child.stdin.take().unwrap().write_all(ts);
+    let mut stdin = child.stdin.take().unwrap();
+    let written = ts.iter().try_for_each(|chunk| stdin.write_all(chunk));
+    drop(stdin);
     let status = child.wait().map_err(|e| e.to_string())?;
     (status.success() && written.is_ok()).then_some(()).ok_or(WRITE_FAILED.into())
 }
@@ -308,10 +311,12 @@ pub fn rescue_tapes(dir: &Path) {
 }
 
 /// Speichert das letzte Bild des Puffers.
-pub fn write_screenshot(ts: &[u8], out: &Path) -> Result<(), String> {
+pub fn write_screenshot(ts: &[Chunk], out: &Path) -> Result<(), String> {
     // Vom Ende her suchen geht nur in einer Datei, nicht in einer Pipe.
     let temp = out.with_extension("ts");
-    std::fs::write(&temp, ts).map_err(|e| e.to_string())?;
+    std::fs::File::create(&temp)
+        .and_then(|mut file| ts.iter().try_for_each(|chunk| file.write_all(chunk)))
+        .map_err(|e| e.to_string())?;
     let result = ["-0.3", "-5"].iter().any(|from| {
         let mut cmd = ffmpeg("-y -f mpegts -sseof");
         cmd.arg(from).arg("-i").arg(&temp);

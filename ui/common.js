@@ -49,6 +49,7 @@ export async function playAsBlob(event) {
 export function show(view) {
   for (const id of ["library", "settings", "editor"]) $(id).hidden = id !== view;
   document.body.dataset.view = view;
+  invoke("set_editing", { editing: view === "editor" });
 }
 
 /** Fortschrittsfenster für lange Aufgaben. */

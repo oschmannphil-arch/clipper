@@ -11,30 +11,13 @@
       {
         "label": "main",
         "title": "clipper",
-        "width": 1240,
-        "height": 800,
-        "minWidth": 860,
-        "minHeight": 560,
+        "width": 1080,
+        "height": 700,
+        "minWidth": 820,
+        "minHeight": 520,
         "theme": "Dark",
         "backgroundColor": "#1b1928",
-        "visible": false
-      },
-      {
-        "label": "overlay",
-        "title": "clipper overlay",
-        "url": "overlay.html",
-        "width": 380,
-        "height": 72,
-        "visible": false,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "focus": false,
-        "focusable": false,
-        "contentProtected": true
+        "create": false
       }
     ],
     "security": {

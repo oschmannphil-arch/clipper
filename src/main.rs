@@ -5,6 +5,7 @@ mod capture;
 mod clips;
 mod edit;
 mod games;
+mod overlay;
 mod recorder;
 mod ring;
 mod settings;
@@ -13,6 +14,7 @@ mod sources;
 mod update;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +22,7 @@ use serde::Serialize;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -43,7 +45,8 @@ struct App {
     saving: Mutex<()>,
     job: Mutex<Option<Arc<edit::Job>>>,
     update: Mutex<Option<update::Update>>,
-    overlay_shown: Mutex<u64>,
+    /// Im Editor liegt ungespeicherte Arbeit, dann wird das Fenster nur versteckt.
+    editing: AtomicBool,
 }
 
 impl App {
@@ -232,7 +235,7 @@ fn finish(handle: &AppHandle, kind: Kind, result: Outcome<String>, message: Stri
                 play_sound();
             }
             if settings.overlay {
-                show_overlay(handle, &message);
+                overlay::show(&message);
             }
             let _ = handle.emit_to("main", "saved", Saved { id, kind, message });
             tidy(&settings);
@@ -244,7 +247,7 @@ fn finish(handle: &AppHandle, kind: Kind, result: Outcome<String>, message: Stri
 fn fail(handle: &AppHandle, message: &str) {
     capture::log(message);
     if handle.state::<App>().settings().overlay {
-        show_overlay(handle, message);
+        overlay::show(message);
     }
     let _ = handle.emit_to("main", "failed", message);
 }
@@ -309,7 +312,7 @@ fn toggle_tape(handle: &AppHandle) {
             }
         } else {
             match app.recorder.start_tape(&app.settings().dir.join(clips::TAPES)) {
-                Ok(()) if app.settings().overlay => show_overlay(&handle, "Aufnahme gestartet"),
+                Ok(()) if app.settings().overlay => overlay::show("Aufnahme gestartet"),
                 Ok(()) => {}
                 Err(message) => fail(&handle, &message),
             }
@@ -474,35 +477,6 @@ fn play_sound() {
     }
 }
 
-fn show_overlay(handle: &AppHandle, message: &str) {
-    let Some(window) = handle.get_webview_window("overlay") else { return };
-    if let Ok(Some(monitor)) = window.primary_monitor() {
-        let (area, size) = (monitor.position(), monitor.size());
-        let width = window.outer_size().map_or(0, |s| s.width);
-        let margin = (24.0 * monitor.scale_factor()) as i32;
-        let x = area.x + size.width as i32 - width as i32 - margin;
-        let _ = window.set_position(PhysicalPosition::new(x, area.y + margin));
-    }
-    let _ = window.emit_to("overlay", "message", message);
-    let _ = window.show();
-    // Klicks gehen durch die Meldung hindurch ans Spiel. Unter Linux geht das erst nach dem Anzeigen.
-    let _ = window.set_ignore_cursor_events(true);
-    let turn = {
-        let app = handle.state::<App>();
-        let mut shown = app.overlay_shown.lock().unwrap();
-        *shown += 1;
-        *shown
-    };
-    let handle = handle.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(2600));
-        // Eine spätere Meldung hat Vorrang.
-        if *handle.state::<App>().overlay_shown.lock().unwrap() == turn {
-            let _ = window.hide();
-        }
-    });
-}
-
 const TRAY: &str = "tray";
 
 /// Das Symbol im Infobereich zeigt, ob der Puffer läuft.
@@ -534,12 +508,36 @@ fn watch_tray(handle: &AppHandle) {
     }
 }
 
+/// Holt das Fenster nach vorn oder baut es neu auf. Im Hintergrund gibt es keins, das spart den Browser.
 fn show_window(handle: &AppHandle) {
-    if let Some(window) = handle.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    let handle = handle.clone();
+    // Eigener Thread: Unter Windows blockiert sich der Aufbau sonst selbst.
+    std::thread::spawn(move || {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _lock = ONE_AT_A_TIME.lock().unwrap();
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+            return;
+        }
+        let config = &handle.config().app.windows[0];
+        let build = WebviewWindowBuilder::from_config(&handle, config).and_then(|mut builder| {
+            // WebView2 übergeht diese Variable bei Programmen mit Administratorrechten, der Test braucht sie.
+            if let Ok(args) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+                builder = builder.additional_browser_args(&args);
+            }
+            builder.build()
+        });
+        if let Err(e) = build {
+            capture::log(&format!("Fenster: {e}"));
+        }
+    });
+}
+
+#[tauri::command]
+fn set_editing(app: State<App>, editing: bool) {
+    app.editing.store(editing, Ordering::Relaxed);
 }
 
 /// Vor dem Beenden eine laufende Aufnahme noch sichern.
@@ -584,7 +582,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         saving: Mutex::new(()),
         job: Mutex::new(None),
         update: Mutex::new(None),
-        overlay_shown: Mutex::new(0),
+        editing: AtomicBool::new(false),
     });
 
     let open = MenuItem::with_id(app, "open", "Öffnen", true, None::<&str>)?;
@@ -648,16 +646,24 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             state, choices, set_settings, set_paused, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
             rename_clip, describe_clip, delete_clips, show_clip, copy_clip, upload_clip, clip_info, export,
-            cancel_export, open_folder, open_log, check_update, install_update
+            cancel_export, open_folder, open_log, check_update, install_update, set_editing
         ])
         .on_window_event(|window, event| {
             // Schließen heißt weiter aufnehmen. Beenden geht über das Tray-Menü.
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<App>().editing.load(Ordering::Relaxed)
+            {
                 api.prevent_close();
                 let _ = window.hide();
             }
         })
         .setup(setup)
-        .run(tauri::generate_context!())
-        .expect("Tauri konnte nicht starten");
+        .build(tauri::generate_context!())
+        .expect("Tauri konnte nicht starten")
+        .run(|_, event| {
+            // Ohne Code: das letzte Fenster ging zu. Aufgenommen wird trotzdem weiter.
+            if let RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit();
+            }
+        });
 }

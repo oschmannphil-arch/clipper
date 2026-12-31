@@ -45,7 +45,7 @@ Linux dient nur zum Entwickeln (X11, PulseAudio, `x11-utils`, `libwebkit2gtk-4.1
 
 ## Aufbau
 
-- `ui/`: Oberfläche in HTML, CSS und JavaScript, ohne Build-Schritt
+- `ui/`: Oberfläche in HTML, CSS und JavaScript, ohne Build-Schritt. Läuft nur, solange das Fenster offen ist
 - `src/main.rs`: Fenster, Tray, Tasten und die Befehle für die Oberfläche
 - `src/recorder.rs`: hält Puffer und Aufnahme am Laufen
 - `src/capture.rs`: startet ffmpeg und sucht den besten Weg, der auf diesem PC wirklich läuft
@@ -54,6 +54,7 @@ Linux dient nur zum Entwickeln (X11, PulseAudio, `x11-utils`, `libwebkit2gtk-4.1
 - `src/ring.rs`: Puffer im Arbeitsspeicher
 - `src/clips.rs`: Bibliothek und Speicherlimit
 - `src/edit.rs`, `src/share.rs`: Bearbeiten, Exportieren und Teilen
+- `src/overlay.rs`: Einblendung über dem Spiel, ein natives Windows-Fenster
 - `src/update.rs`: Updates über GitHub Releases
 - `tests/e2e.mjs`: bedient die installierte App auf einem Windows-Rechner
 

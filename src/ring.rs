@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const PACKET: usize = 188;
@@ -7,12 +8,15 @@ const PID_PAT: u16 = 0;
 const PID_VIDEO: u16 = 0x100;
 const PID_PMT: u16 = 0x1000;
 
+/// Geteilt statt kopiert: Ein Clip belegt beim Speichern keinen zweiten Puffer.
+pub type Chunk = Arc<Vec<u8>>;
+
 /// Hält die letzten Sekunden eines MPEG-TS-Streams, aufgeteilt an Video-Keyframes.
 pub struct Ring {
     keep: Duration,
     pat: Vec<u8>,
     pmt: Vec<u8>,
-    gops: VecDeque<(Instant, Vec<u8>)>,
+    gops: VecDeque<(Instant, Chunk)>,
     last: Instant,
     /// Eine neue Aufnahme hat eigene Zeitstempel, also fliegt mit ihrem ersten Bild der alte Inhalt raus.
     /// Bis dahin bleibt er: So lässt sich auch nach dem Ende eines Spiels noch ein Clip speichern.
@@ -60,7 +64,10 @@ impl Ring {
             if std::mem::take(&mut self.fresh) {
                 self.gops.clear();
             }
-            self.gops.push_back((now, Vec::new()));
+            if let Some((_, data)) = self.gops.back_mut() {
+                Arc::make_mut(data).shrink_to_fit(); // sonst bleibt bis zur Hälfte des Puffers ungenutzt
+            }
+            self.gops.push_back((now, Chunk::default()));
             // Der vorderste Abschnitt darf erst weg, wenn der nächste allein lang genug ist.
             while self.gops.get(1).is_some_and(|(start, _)| now - *start >= self.keep) {
                 self.gops.pop_front();
@@ -71,7 +78,7 @@ impl Ring {
         }
         // Alles vor dem ersten Keyframe ist nicht dekodierbar.
         if let Some((_, data)) = self.gops.back_mut() {
-            data.extend_from_slice(packet);
+            Arc::make_mut(data).extend_from_slice(packet);
             self.last = now;
         }
         keyframe
@@ -79,14 +86,11 @@ impl Ring {
 
     /// Abspielbarer TS-Stream der letzten `length`, beginnend mit einem Keyframe.
     /// `None`, solange nichts aufgenommen wurde.
-    pub fn snapshot(&self, length: Duration) -> Option<Vec<u8>> {
+    pub fn snapshot(&self, length: Duration) -> Option<Vec<Chunk>> {
         let first = self.gops.iter().rposition(|(start, _)| self.last - *start >= length).unwrap_or(0);
         self.gops.front()?;
-        let mut out = self.header();
-        for (_, data) in self.gops.range(first..) {
-            out.extend_from_slice(data);
-        }
-        Some(out)
+        let gops = self.gops.range(first..).map(|(_, data)| data.clone());
+        Some(std::iter::once(Chunk::new(self.header())).chain(gops).collect())
     }
 }
 
@@ -105,7 +109,7 @@ mod tests {
     }
 
     fn tags(ring: &Ring, seconds: u64) -> Vec<u8> {
-        ring.snapshot(Duration::from_secs(seconds)).unwrap().chunks(PACKET).map(|p| p[187]).collect()
+        ring.snapshot(Duration::from_secs(seconds)).unwrap().iter().flat_map(|c| c.chunks(PACKET)).map(|p| p[187]).collect()
     }
 
     #[test]

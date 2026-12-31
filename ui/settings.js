@@ -1,6 +1,7 @@
 import { $, attempt, el, invoke, keyName, lengthName, megabytes, show, toast } from "./common.js";
 
 let view = null;
+let tab = "Aufnahme";
 let choices = { monitors: [], windows: [], outputs: [], microphones: [] };
 let refreshState = async () => {};
 
@@ -126,9 +127,7 @@ function estimate() {
     + `Der Puffer für ${lengthName(longest)} belegt bis zu ${size(buffer_seconds + 1)} Arbeitsspeicher.`;
 }
 
-function section(title, ...rows) {
-  return el("section", {}, el("h2", {}, title), ...rows);
-}
+const section = (title, ...rows) => ({ title, rows });
 
 const encoderNames = [["auto", "Automatisch"], ["nvenc", "NVIDIA (NVENC)"], ["amf", "AMD (AMF)"], ["qsv", "Intel (Quick Sync)"], ["cpu", "CPU"]];
 export const encoderName = (key) => encoderNames.find(([k]) => k === key)?.[1] ?? key;
@@ -139,8 +138,7 @@ function draw() {
   const a = s.audio;
   const has = (key) => key === "auto" || key === "cpu" || !view.encoders || view.encoders.includes(key);
   const top = $("settings").scrollTop;
-  $("settings").replaceChildren(
-    el("h1", {}, "Einstellungen"),
+  const sections = [
     section("Aufnahme",
       sourceRow(s.source),
       choice("Auflösung", [[720, "720p"], [1080, "1080p"], [1440, "1440p"], [0, "Nativ"]], s.resolution, (resolution) => change({ resolution })),
@@ -169,10 +167,10 @@ function draw() {
         toggle("Rauschen unterdrücken", a.noise_suppression, (noise_suppression) => changeAudio({ noise_suppression })),
         optionalKey("Push-to-Talk", a.push_to_talk, (push_to_talk) => changeAudio({ push_to_talk }), { single: true }, "Ohne Taste ist das Mikrofon immer offen."),
       ] : [])),
-    section("Rückmeldung",
+    section("Meldungen",
       toggle("Ton beim Speichern", s.sound, (sound) => change({ sound })),
       toggle("Einblendung im Spiel", s.overlay, (overlay) => change({ overlay }), "In exklusivem Vollbild ist sie nicht zu sehen, in randlosem Fenster schon.")),
-    section("Speicherplatz",
+    section("Speicher",
       row("Clip-Ordner", el("div", { className: "pair" },
         el("button", { className: "quiet", onclick: () => attempt("open_folder") }, "Öffnen"),
         el("button", { onclick: async () => { const dir = await attempt("pick_folder"); if (dir) change({ dir }); } }, "Ändern")), s.dir),
@@ -195,7 +193,17 @@ function draw() {
               await refreshState();
               draw();
             } }, "Nach Updates suchen")))),
-  );
+  ];
+  const tabs = sections.map(({ title }) => {
+    const button = el("button", { className: "tab", onclick: () => { tab = title; draw(); $("settings").scrollTop = 0; } }, title);
+    button.setAttribute("aria-current", title === tab);
+    return button;
+  });
+  const focused = document.activeElement?.classList.contains("tab");
+  $("settings").replaceChildren(
+    el("nav", { className: "tabs", ariaLabel: "Bereiche der Einstellungen" }, ...tabs),
+    el("div", { className: "rows" }, ...sections.find(({ title }) => title === tab).rows));
+  if (focused) $("settings").querySelector('.tab[aria-current="true"]').focus();
   $("settings").scrollTop = top;
 }
 

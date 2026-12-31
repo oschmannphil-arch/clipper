@@ -140,7 +140,8 @@ fn encoder_args(encoder: Encoder) -> &'static str {
         Encoder::Nvenc => "-c:v h264_nvenc -preset p4 -forced-idr 1",
         Encoder::Amf => "-c:v h264_amf -usage lowlatency_high_quality -forced_idr 1",
         Encoder::Qsv => "-c:v h264_qsv -preset fast -forced_idr 1",
-        Encoder::Cpu | Encoder::Auto => "-c:v libx264 -preset superfast",
+        // Ohne Vorausschau und mit wenigen Threads: 130 statt 450 MB auf einem PC mit 12 Kernen.
+        Encoder::Cpu | Encoder::Auto => "-c:v libx264 -preset superfast -tune zerolatency -threads 4",
     }
 }
 

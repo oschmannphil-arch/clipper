@@ -1,8 +1,7 @@
 {
   "identifier": "main",
   "windows": [
-    "main",
-    "overlay"
+    "main"
   ],
   "permissions": [
     "core:default"
