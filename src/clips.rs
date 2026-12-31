@@ -1,7 +1,7 @@
 //! Die Bibliothek: ein Ordner pro Spiel, dazu eine kleine Datei für Favoriten und Tags.
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{ffmpeg, log};
-use crate::ring::{Chunk, PACKET, is_hevc};
+use crate::ring::Chunk;
 use crate::settings::{Sound, write_atomic};
 use crate::text::{english, say, t};
 
@@ -333,7 +333,7 @@ fn track_names() -> [&'static str; 4] {
 }
 
 /// Verpackt einen TS-Strom als MP4, das Bild wird nie neu kodiert.
-fn remux(input: &OsStr, sound: Sound, hevc: bool, out: &Path) -> std::process::Command {
+fn remux(input: &OsStr, sound: Sound, out: &Path) -> std::process::Command {
     let mut cmd = ffmpeg("-y -f mpegts -i");
     cmd.arg(input).args(["-c", "copy", "-movflags", "+faststart"]);
     cmd.args(match sound {
@@ -341,9 +341,6 @@ fn remux(input: &OsStr, sound: Sound, hevc: bool, out: &Path) -> std::process::C
         Sound::Game => "-map 0:v -map 0:a:1",
         Sound::Voice => "-map 0:v -filter_complex [0:a:1][0:a:2]amix=normalize=0 -c:a aac -b:a 160k",
     }.split(' '));
-    if hevc {
-        cmd.args(["-tag:v", "hvc1"]); // Mit ffmpegs Vorgabe spielen Apple-Geräte die Datei nicht ab
-    }
     let names = track_names();
     let tracks = if sound == Sound::Game { &names[1..2] } else { &names };
     for (i, name) in tracks.iter().enumerate() {
@@ -359,8 +356,7 @@ fn write_failed() -> String {
 }
 
 pub fn write_clip(ts: &[Chunk], sound: Sound, out: &Path) -> Result<(), String> {
-    let hevc = ts.first().is_some_and(|header| is_hevc(header));
-    let mut child = remux(OsStr::new("pipe:0"), sound, hevc, out).stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let mut child = remux(OsStr::new("pipe:0"), sound, out).stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().unwrap();
     let written = ts.iter().try_for_each(|chunk| stdin.write_all(chunk));
     drop(stdin);
@@ -370,10 +366,8 @@ pub fn write_clip(ts: &[Chunk], sound: Sound, out: &Path) -> Result<(), String> 
 
 /// Wandelt eine fertige Aufnahme um. Die Rohdatei verschwindet erst, wenn das geklappt hat.
 pub fn add_tape(dir: &Path, tape: &Path, game: Option<&str>) -> Result<String, String> {
-    let mut header = [0; 2 * PACKET];
-    let hevc = std::fs::File::open(tape).and_then(|mut f| f.read_exact(&mut header)).is_ok() && is_hevc(&header);
     let id = add(dir, game, None, Kind::Recording, |out| {
-        let status = remux(tape.as_os_str(), Sound::All, hevc, out).status().map_err(|e| e.to_string())?;
+        let status = remux(tape.as_os_str(), Sound::All, out).status().map_err(|e| e.to_string())?;
         status.success().then_some(()).ok_or_else(write_failed)
     })?;
     let _ = std::fs::remove_file(tape);

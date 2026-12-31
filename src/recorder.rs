@@ -14,7 +14,7 @@ use crate::audio::Hub;
 use crate::capture::{self, DetectError};
 use crate::moments::Report;
 use crate::ring::{PACKET, Ring, starts_picture};
-use crate::settings::{Codec, Encoder, Settings, Source};
+use crate::settings::{Encoder, Settings, Source};
 use crate::sources::{self, Grab, Target, Watcher};
 use crate::text::t;
 
@@ -22,7 +22,7 @@ use crate::text::t;
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     Starting,
-    Recording { encoder: Encoder, codec: Codec, width: u32, height: u32 },
+    Recording { encoder: Encoder, width: u32, height: u32 },
     /// Kein Spiel gestartet, oder das Fenster ist minimiert.
     Waiting,
     Paused,
@@ -254,7 +254,7 @@ impl Recorder {
             };
             self.set(Status::Starting);
             // Was mit dem vorigen Encoder ging, soll den neu gewählten nicht verdecken.
-            if wish.replace((settings.encoder, settings.codec)) != Some((settings.encoder, settings.codec)) {
+            if wish.replace(settings.encoder) != Some(settings.encoder) {
                 known.clear();
             }
             match capture::detect(&settings, &target, &mut known, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
@@ -322,7 +322,7 @@ impl Recorder {
             };
             if keyframe && !running {
                 running = true;
-                self.set(Status::Recording { encoder: video.encoder, codec: video.codec, width, height });
+                self.set(Status::Recording { encoder: video.encoder, width, height });
             }
             self.write_tape(packet, keyframe, &header);
             true

@@ -1,9 +1,9 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
-  { version: "1.4.0", changes: [
-    "HEVC-Clips lassen sich in clipper ansehen und bearbeiten, ohne dass du etwas aus dem Microsoft Store brauchst.",
+  { version: "1.3.1", changes: [
+    "Die Option HEVC ist weg. Sie sparte nur Speicher, machte nichts flüssiger, und viele Programme spielen solche Clips nicht ab.",
   ], en: [
-    "You can watch and edit HEVC clips in clipper without anything from the Microsoft Store.",
+    "The HEVC option is gone. It only saved memory, didn't make anything smoother, and many programs can't play such clips.",
   ] },
   { version: "1.3.0", changes: [
     "Auto-Clips für fünf weitere Spiele: Overwatch, Marvel Rivals, VALORANT, Dota 2 und KovaaK's.",

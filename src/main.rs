@@ -17,7 +17,6 @@ mod sources;
 mod text;
 mod update;
 
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,7 +46,7 @@ struct App {
     log_file: PathBuf,
     /// Tasten, die ein anderes Programm schon belegt.
     taken: Mutex<Vec<String>>,
-    hardware: Mutex<Option<capture::Hardware>>,
+    hardware: Mutex<Option<Vec<Encoder>>>,
     /// Nur ein Speichervorgang gleichzeitig.
     saving: Mutex<()>,
     job: Mutex<Option<Arc<edit::Job>>>,
@@ -88,7 +87,6 @@ struct View {
     kbit: u32,
     /// `None`, solange noch gesucht wird.
     encoders: Option<Vec<Encoder>>,
-    hevc: bool,
     update: Option<update::Update>,
     version: &'static str,
 }
@@ -97,13 +95,12 @@ struct View {
 fn state(app: State<App>) -> View {
     let active = app.recorder.active();
     let status = app.recorder.status.lock().unwrap().clone();
-    let (height, codec) = match status {
-        Status::Recording { height, codec, .. } => (height, codec),
-        _ if active.resolution > 0 => (active.resolution, active.codec),
-        _ => (1080, active.codec),
+    let height = match status {
+        Status::Recording { height, .. } => height,
+        _ if active.resolution > 0 => active.resolution,
+        _ => 1080,
     };
     let tracks = if active.audio.separate { 4 } else { 1 };
-    let hardware = app.hardware.lock().unwrap().clone();
     // Eigene Zeile: Im Ausdruck unten bliebe der Puffer gesperrt, bis alle Felder fertig sind.
     let buffered = app.recorder.ring.lock().unwrap().buffered().as_secs_f64();
     View {
@@ -114,12 +111,11 @@ fn state(app: State<App>) -> View {
         taping: app.recorder.taping_seconds(),
         game: app.recorder.game(),
         rate: app.recorder.rate.load(Ordering::Relaxed),
-        kbit: active.kbit(height, codec) + tracks * 160,
+        kbit: active.kbit(height) + tracks * 160,
         settings: app.settings(),
         active,
         taken: app.taken.lock().unwrap().clone(),
-        hevc: hardware.as_ref().is_some_and(|h| h.hevc),
-        encoders: hardware.map(|h| h.encoders),
+        encoders: app.hardware.lock().unwrap().clone(),
         update: app.update.lock().unwrap().clone(),
         version: env!("CARGO_PKG_VERSION"),
     }
@@ -169,7 +165,7 @@ fn suggest(app: State<App>, again: bool) -> Outcome<Suggestion> {
         return refusal();
     }
     let status = app.recorder.status.lock().unwrap().clone();
-    let Status::Recording { encoder, codec, .. } = status else {
+    let Status::Recording { encoder, .. } = status else {
         return Err(t("Dafür muss der Puffer laufen.", "The buffer has to be running for this.").into());
     };
     let monitors = sources::monitors();
@@ -181,8 +177,8 @@ fn suggest(app: State<App>, again: bool) -> Outcome<Suggestion> {
     let (rect, hz) = (monitor.rect, sources::refresh_rate(monitor));
     let mut works = false;
     let (resolution, fps) = capture::suggest(rect.h, hz, |height| {
-        let speed = capture::speed(encoder, codec, capture::output_size(rect, height), &busy);
-        capture::log(&format!("{encoder:?}/{codec:?} schafft {speed:.0} Bilder pro Sekunde bei {height}p"));
+        let speed = capture::speed(encoder, capture::output_size(rect, height), &busy);
+        capture::log(&format!("{encoder:?} schafft {speed:.0} Bilder pro Sekunde bei {height}p"));
         works |= speed > 0.0;
         speed
     });
@@ -297,14 +293,8 @@ fn pick_music(handle: AppHandle) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Bilder und umgewandelte Kopien von HEVC-Clips. Der Ordner wird geleert, wenn das Fenster zugeht.
-fn preview_dir(handle: &AppHandle) -> PathBuf {
-    handle.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("clipper")).join("preview")
-}
-
-/// Die Oberfläche darf nur Dateien aus dem Clip-Ordner und ihre Vorschau laden.
+/// Die Oberfläche darf nur Dateien aus dem Clip-Ordner laden.
 fn allow_playback(handle: &AppHandle, dir: &Path) -> Outcome {
-    let _ = handle.asset_protocol_scope().allow_directory(preview_dir(handle), false);
     std::fs::create_dir_all(dir)
         .map_err(|e| e.to_string())
         .and_then(|()| handle.asset_protocol_scope().allow_directory(dir, true).map_err(|e| e.to_string()))
@@ -536,8 +526,7 @@ fn export(handle: AppHandle, project: edit::Project) -> Outcome<String> {
     render(&handle, &project)
 }
 
-/// Lässt immer nur eine lange Aufgabe zu und meldet ihren Fortschritt.
-fn with_job<T>(handle: &AppHandle, task: impl FnOnce(&edit::Job, &dyn Fn(f64)) -> Outcome<T>) -> Outcome<T> {
+fn render(handle: &AppHandle, project: &edit::Project) -> Outcome<String> {
     let app = handle.state::<App>();
     let job = Arc::new(edit::Job::default());
     {
@@ -547,54 +536,17 @@ fn with_job<T>(handle: &AppHandle, task: impl FnOnce(&edit::Job, &dyn Fn(f64)) -
         }
         *slot = Some(job.clone());
     }
-    let result = task(&job, &|p| {
-        let _ = handle.emit_to("main", "progress", p);
-    });
-    *app.job.lock().unwrap() = None;
-    result
-}
-
-fn render(handle: &AppHandle, project: &edit::Project) -> Outcome<String> {
-    let dir = handle.state::<App>().settings().dir;
+    let dir = app.settings().dir;
     let find = |id: &str| clips::find(&dir, id).map(|c| c.path);
     let first = project.segments.first().map_or("", |s| s.clip.as_str());
     let game = first.split_once('/').map(|(game, _)| game.to_string());
-    with_job(handle, |job, progress| {
-        let write = |out: &Path| edit::render(project, find, out, job, progress);
-        clips::add(&dir, game.as_deref(), Some(&project.title), Kind::Edit, write)
-    })
-}
-
-/// Erzeugt die Vorschau `end` zu einem Clip, falls es sie noch nicht gibt.
-fn cached(handle: &AppHandle, id: &str, end: &str, write: impl FnOnce(&Path, &Path) -> Outcome) -> Outcome<PathBuf> {
-    let clip = clips::find(&handle.state::<App>().settings().dir, id)?;
-    let mut hash = DefaultHasher::new();
-    (&clip.path, clip.bytes).hash(&mut hash);
-    let dir = preview_dir(handle);
-    let file = dir.join(format!("{:016x}.{end}", hash.finish()));
-    if !file.exists() {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let part = dir.join(format!("{:016x}.{end}.part", hash.finish()));
-        let done = write(&clip.path, &part).and_then(|()| std::fs::rename(&part, &file).map_err(|e| e.to_string()));
-        if done.is_err() {
-            let _ = std::fs::remove_file(&part);
-        }
-        done?;
-    }
-    Ok(file)
-}
-
-#[tauri::command(async)]
-fn preview_clip(handle: AppHandle, id: String) -> Outcome<PathBuf> {
-    cached(&handle, &id, "mp4", |clip, out| with_job(&handle, |job, progress| edit::preview(clip, out, job, progress)))
-}
-
-#[tauri::command(async)]
-fn thumbnail(handle: AppHandle, id: String) -> Outcome<PathBuf> {
-    // Nacheinander, sonst startet eine volle Bibliothek Dutzende ffmpeg auf einmal.
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap();
-    cached(&handle, &id, "jpg", edit::thumbnail)
+    let progress = |p: f64| {
+        let _ = handle.emit_to("main", "progress", p);
+    };
+    let write = |out: &Path| edit::render(project, find, out, &job, &progress);
+    let result = clips::add(&dir, game.as_deref(), Some(&project.title), Kind::Edit, write);
+    *app.job.lock().unwrap() = None;
+    result
 }
 
 /// Größer nimmt Discord ohne Abo nicht an.
@@ -824,7 +776,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let settings_file = app.path().app_config_dir()?.join("settings.json");
     let settings = Settings::load(&settings_file);
     text::set(settings.language);
-    let _ = std::fs::remove_dir_all(preview_dir(&handle)); // nach einem Absturz
     if let Err(e) = allow_playback(&handle, &settings.dir) {
         capture::log(&e);
     }
@@ -926,7 +877,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             state, choices, set_settings, set_paused, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
-            rename_clip, describe_clip, delete_clips, show_clip, copy_clip, upload_clip, clip_info, export, preview_clip, thumbnail,
+            rename_clip, describe_clip, delete_clips, show_clip, copy_clip, upload_clip, clip_info, export,
             cancel_export, open_folder, open_log, check_update, install_update, set_editing, suggest, take_open
         ])
         .on_window_event(|window, event| {
@@ -940,9 +891,6 @@ fn main() {
                 // Auch minimiert soll keine Oberfläche Speicher belegen.
                 WindowEvent::Resized(_) if !editing && window.is_minimized().unwrap_or(false) => {
                     let _ = window.destroy();
-                }
-                WindowEvent::Destroyed => {
-                    let _ = std::fs::remove_dir_all(preview_dir(window.app_handle()));
                 }
                 _ => {}
             }

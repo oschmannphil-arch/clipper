@@ -1,4 +1,4 @@
-import { $, attempt, el, english, invoke, keyName, lengthName, megabytes, playsHevc, show, t, toast } from "./common.js";
+import { $, attempt, el, english, invoke, keyName, lengthName, megabytes, show, t, toast } from "./common.js";
 
 let view = null;
 let tab = t("Aufnahme");
@@ -149,13 +149,6 @@ const qualities = [["low", t("Niedrig")], ["medium", t("Mittel")], ["high", t("H
 /* Passend zum Monitor kann auch eine andere Rate eingestellt sein. */
 const rates = (fps) => [...new Set([30, 60, 120, fps])].sort((a, b) => a - b);
 
-function codecRow(s) {
-  let hint = t("Puffer und Clips werden rund ein Drittel kleiner. Nicht jedes Programm spielt sie ab.");
-  if (view.encoders && !view.hevc) hint = t("Dafür fehlt eine passende Grafikkarte.");
-  else if (!playsHevc) hint = t("Puffer und Clips werden rund ein Drittel kleiner. Zum Ansehen wandelt clipper sie kurz um, andere Programme brauchen dafür die HEVC-Videoerweiterungen aus dem Microsoft Store.");
-  return toggle(t("Kleinere Clips mit HEVC"), s.codec === "hevc", (on) => change({ codec: on ? "hevc" : "h264" }), hint, !view.hevc && s.codec !== "hevc");
-}
-
 /** Manche Bildschirme nennen Windows keine Hertz. */
 export const suits = (hz) => hz < 48 ? "" : t` Das passt zu deinem Monitor mit ${hz} Hz.`;
 
@@ -284,7 +277,6 @@ function draw() {
         t`Ein Clip mit ${lengthName(s.shortcuts[0].seconds)} wird bis zu ${estimate(s.shortcuts[0].seconds)} groß.`),
       select(t("Encoder"), encoderNames.filter(([k]) => has(k) || k === s.encoder), s.encoder, (encoder) => change({ encoder }),
         t(view.encoders?.length === 0 ? "Keine passende Grafikkarte gefunden, es rechnet die CPU." : "Die Grafikkarte kostet im Spiel kaum Leistung.")),
-      codecRow(s),
       row(t("Passende Werte finden"), el("button", { disabled: measuring, onclick: measure }, t(measuring ? "Misst" : "Messen und einstellen")),
         t("Misst ein paar Sekunden, was dein PC schafft, und stellt Auflösung und Bilder pro Sekunde passend zum Monitor ein."))),
     section(t("Spiele"),

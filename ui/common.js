@@ -72,26 +72,6 @@ export async function playAsBlob(event) {
   if (response?.ok) media.src = URL.createObjectURL(await response.blob());
 }
 
-/** Unter Windows spielt der WebView HEVC nur mit einer Erweiterung aus dem Microsoft Store ab. */
-export const playsHevc = Boolean(document.createElement("video").canPlayType('video/mp4; codecs="hvc1.1.6.L123.B0"'));
-
-/** Ruft `fallback` auf, wenn der WebView von einem Clip kein Bild zeigen kann. Bei HEVC liest er oft nur den Ton. */
-export function watchPlayback(video, fallback) {
-  video.addEventListener("loadedmetadata", () => { if (!video.videoWidth) fallback(); }, { once: true });
-  video.addEventListener("error", navigator.userAgent.includes("Linux") ? playAsBlob : fallback, { once: true });
-}
-
-/** Zeigt statt des Videos ein Bild vom Anfang des Clips. */
-export async function showStill(video, id) {
-  video.removeAttribute("src");
-  video.load();
-  const still = await invoke("thumbnail", { id }).catch(() => null);
-  if (still) video.poster = convertFileSrc(still);
-}
-
-/** Wandelt einen HEVC-Clip zum Ansehen in H.264 um. Liefert `undefined`, wenn das abgebrochen wird oder scheitert. */
-export const preview = (id) => withJob(t("Clip wird zum Ansehen vorbereitet"), true, async () => convertFileSrc(await invoke("preview_clip", { id })));
-
 /** Zeigt genau einen Hauptbereich. */
 export function show(view) {
   for (const id of ["library", "settings", "editor"]) $(id).hidden = id !== view;

@@ -1,4 +1,4 @@
-import { $, attempt, clock, convertFileSrc, el, invoke, keyName, lengthName, locale, megabytes, preview, show, showStill, t, toast, watchPlayback, withJob } from "./common.js";
+import { $, attempt, clock, convertFileSrc, el, invoke, keyName, lengthName, locale, megabytes, playAsBlob, show, t, toast, withJob } from "./common.js";
 import { edit } from "./editor.js";
 
 let clips = [];
@@ -70,11 +70,6 @@ const lazy = new IntersectionObserver((entries) => {
   }
 }, { rootMargin: "300px" });
 
-/** Neben einem Spiel sollen neue Clips nichts kosten, ihr Bild entsteht erst, wenn jemand auf clipper schaut. */
-const looking = () => document.hasFocus() || new Promise((done) => {
-  for (const sign of ["focus", "pointerover"]) addEventListener(sign, done, { once: true });
-});
-
 function card(clip) {
   const length = el("span", { className: "length", hidden: true });
   let media;
@@ -83,10 +78,9 @@ function card(clip) {
     media = el("img", { alt: "" });
     media.dataset.src = convertFileSrc(clip.path);
   } else {
-    media = el("video", { muted: true, loop: true, playsInline: true, preload: "metadata", tabIndex: -1 });
+    media = el("video", { muted: true, loop: true, playsInline: true, preload: "metadata", tabIndex: -1, onerror: playAsBlob });
     media.dataset.src = `${convertFileSrc(clip.path)}#t=0.1`;
     media.onloadedmetadata = () => { length.textContent = clock(media.duration); length.hidden = false; };
-    watchPlayback(media, async () => { await looking(); showStill(media, node.clip.id); });
     node.onmouseenter = () => media.play().catch(() => {});
     node.onmouseleave = () => { media.pause(); media.currentTime = 0.1; };
   }
@@ -209,15 +203,9 @@ function play(clip) {
   playing = clip;
   const src = convertFileSrc(clip.path);
   const video = clip.kind !== "screenshot";
-  const media = video ? el("video", { controls: true, autoplay: true, src }) : el("img", { src, alt: nameOf(clip) });
-  if (video) {
-    watchPlayback(media, async () => {
-      showStill(media, clip.id);
-      const copy = await preview(clip.id);
-      if (copy && media.isConnected) media.src = copy;
-    });
-  }
-  $("player-media").replaceChildren(media);
+  $("player-media").replaceChildren(video
+    ? el("video", { controls: true, autoplay: true, src, onerror: playAsBlob })
+    : el("img", { src, alt: nameOf(clip) }));
   $("player-title").value = clip.title;
   $("player-tags").value = clip.tags.join(", ");
   drawStar($("player-star"), clip.favorite);

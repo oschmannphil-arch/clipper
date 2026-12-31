@@ -163,7 +163,7 @@ const clipboard = () => ps("(Get-Clipboard -Format FileDropList).Name");
 const pick = (label, value) => main.selectOption(`select[aria-label="${label}"]`, value);
 const row = (text) => main.locator(".row", { hasText: text });
 
-// Ein HEVC-Clip, wie ihn eine Grafikkarte schreiben würde. Der Testrechner hat keine.
+// Ein HEVC-Clip, wie ihn clipper bis Version 1.3 auf Wunsch aufnahm.
 const hevc = path.join(clips, "Desktop", "Alter Clip.mp4");
 fs.mkdirSync(path.dirname(hevc), { recursive: true });
 spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60", "-f", "lavfi", "-i", "sine", "-t", "25",
@@ -460,26 +460,6 @@ try {
   await until("Kopie in der Zwischenablage", 15, () => clipboard() === path.basename(file));
   check("Ein schon kleiner Clip wird direkt kopiert", files().length === count);
 
-  // ---------- HEVC ansehen, obwohl der WebView hier keine Erweiterung dafür hat ----------
-  await show();
-  const plays = await main.evaluate(() => document.createElement("video").canPlayType('video/mp4; codecs="hvc1.1.6.L123.B0"'));
-  const previews = path.join(env.LOCALAPPDATA, "dev.clipper.desktop", "preview");
-  const converted = () => (fs.existsSync(previews) ? fs.readdirSync(previews) : []).filter((f) => f.endsWith(".mp4")).length;
-  const tile = main.locator(".clip", { has: main.locator('.name:text-is("Alter Clip")') });
-  await until("Vorschaubild", 20, () => tile.locator("video").getAttribute("poster"));
-  check("HEVC-Clip hat ein Bild und wird noch nicht umgewandelt", plays === "" && converted() === 0, { plays, umgewandelt: converted() });
-  await tile.locator(".open").click();
-  const picture = (id) => main.evaluate((id) => { const v = document.querySelector(id); return v?.videoWidth === 1280 && v.readyState >= 2 && v.duration; }, id);
-  const watched = Date.now();
-  const long = await until("HEVC-Wiedergabe", 60, () => picture("#player-media video"));
-  check("HEVC-Clip spielt in der App", Math.abs(long - 25) < 0.5, { sekunden: long, wartezeit_ms: Date.now() - watched });
-  await main.screenshot({ path: "bericht/hevc.png" });
-  await main.click("#player-edit");
-  await main.waitForSelector("#editor:not([hidden])");
-  await until("HEVC im Editor", 20, () => picture("#preview"));
-  check("HEVC-Clip im Editor, nur einmal umgewandelt", converted() === 1 && files().length === count);
-  await main.click("#editor-back");
-
   // ---------- Bibliothek und Editor ----------
   await show();
   await main.fill("#search", "test spiel");
@@ -528,7 +508,6 @@ try {
   // ---------- Einstellungen ----------
   await settings();
   await main.click('.tab:text-is("Aufnahme")');
-  check("HEVC ohne Grafikkarte gesperrt", await row("Kleinere Clips mit HEVC").locator("input").isDisabled());
   await main.click("text=Messen und einstellen");
   const measured = await until("Messung", 90, async () => { const text = await main.textContent("#toast"); return text.startsWith("Eingestellt") && text; });
   await main.screenshot({ path: "bericht/einstellungen.png" });
@@ -589,7 +568,6 @@ try {
   ps("[void](Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').CloseMainWindow()");
   await until("Browser beendet", 30, () => !browsers());
   check("Schließen beendet nur die Oberfläche", running("clipper") === 1 && running("ffmpeg") === 1);
-  check("Umgewandelte Kopien sind wieder weg", !fs.existsSync(previews));
   await start();
   await buffered(1);
   await show();

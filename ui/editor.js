@@ -1,10 +1,10 @@
-import { $, attempt, clock, convertFileSrc, el, invoke, playAsBlob, playsHevc, preview, show, t, toast, withJob } from "./common.js";
+import { $, attempt, clock, convertFileSrc, el, invoke, playAsBlob, show, t, toast, withJob } from "./common.js";
 import { nameOf, refresh, videosFor } from "./library.js";
 
 const video = $("preview");
 const music = $("preview-music");
 
-let segments = []; // { clip, src, start, end, speed, seconds, tracks }
+let segments = []; // { clip, start, end, speed, seconds, tracks }
 let current = 0;
 let texts = [];
 let song = null;
@@ -17,11 +17,9 @@ const before = (index) => segments.slice(0, index).reduce((sum, s) => sum + leng
 /** Stelle im fertigen Video, an der die Vorschau gerade steht. */
 const position = () => before(current) + Math.min(lengthOf(segments[current]), Math.max(0, (video.currentTime - segments[current].start) / segments[current].speed));
 
-/** Liefert `undefined`, wenn das Vorbereiten eines HEVC-Clips abgebrochen wird. */
 async function load(clip) {
   const info = await invoke("clip_info", { id: clip.id });
-  const src = info.hevc && !playsHevc ? await preview(clip.id) : convertFileSrc(clip.path);
-  return src && { clip, src, start: 0, end: info.seconds, speed: 1, seconds: info.seconds, tracks: info.audio_tracks, shape: `${info.width} / ${info.height}` };
+  return { clip, start: 0, end: info.seconds, speed: 1, seconds: info.seconds, tracks: info.audio_tracks, shape: `${info.width} / ${info.height}` };
 }
 
 /** Alles, was in eine Kopie einfließen würde. */
@@ -31,17 +29,11 @@ export const changed = () => work() !== untouched;
 
 export async function edit(clips, title) {
   stop();
-  const loaded = [];
   try {
-    for (const clip of clips) {
-      const segment = await load(clip);
-      if (!segment) return;
-      loaded.push(segment);
-    }
+    segments = await Promise.all(clips.map(load));
   } catch (message) {
     return toast(String(message));
   }
-  segments = loaded;
   texts = [];
   song = null;
   volumes = [1, 1, 1];
@@ -70,12 +62,13 @@ function leave() {
 function select(index, at) {
   current = index;
   const segment = segments[index];
+  const src = convertFileSrc(segment.clip.path);
   const jump = () => { video.currentTime = at ?? segment.start; video.playbackRate = segment.speed; };
   if (video.dataset.clip === segment.clip.id && video.src) {
     jump();
   } else {
     video.dataset.clip = segment.clip.id;
-    video.src = segment.src;
+    video.src = src;
     video.addEventListener("loadedmetadata", () => { jump(); if (running) video.play(); }, { once: true });
   }
   draw();
@@ -104,9 +97,7 @@ function draw() {
   });
   const add = el("select", { ariaLabel: t("Clip anhängen"), onchange: async (event) => {
     const clip = videosFor().find((c) => c.id === event.target.value);
-    const segment = await load(clip);
-    if (!segment) return draw();
-    segments.push(segment);
+    segments.push(await load(clip));
     select(segments.length - 1);
   } }, el("option", { value: "" }, t("Clip anhängen")), ...videosFor().map((c) => el("option", { value: c.id }, nameOf(c))));
   const last = segments.length - 1;

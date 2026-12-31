@@ -36,15 +36,6 @@ pub enum Quality {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Codec {
-    #[default]
-    H264,
-    /// Nur mit Grafikkarte. Kleiner bei gleicher Qualität, aber nicht jedes Programm spielt es ab.
-    Hevc,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum Language {
     #[default]
     En,
@@ -138,7 +129,6 @@ pub struct Settings {
     pub fps: u32,
     pub quality: Quality,
     pub encoder: Encoder,
-    pub codec: Codec,
     pub shortcuts: Vec<Shortcut>,
     /// Pufferlänge in Sekunden, 0 = so lang wie die längste Taste.
     pub buffer: u64,
@@ -173,7 +163,6 @@ impl Default for Settings {
             fps: 60,
             quality: Quality::Medium,
             encoder: Encoder::Auto,
-            codec: Codec::H264,
             shortcuts: vec![
                 Shortcut { keys: "F8".into(), seconds: 30, sound: Sound::All },
                 Shortcut { keys: "F9".into(), seconds: 60, sound: Sound::All },
@@ -249,7 +238,7 @@ impl Settings {
 
     /// Ändert sich davon etwas, muss die Aufnahme neu starten.
     pub fn picture(&self) -> impl PartialEq + use<> {
-        (self.resolution, self.fps, self.quality, self.encoder, self.codec, self.audio.separate, self.audio.game_only)
+        (self.resolution, self.fps, self.quality, self.encoder, self.audio.separate, self.audio.game_only)
     }
 
     /// So viel hält der Puffer. Ist er kürzer als eine Taste, wird deren Clip entsprechend kürzer.
@@ -267,7 +256,7 @@ impl Settings {
     }
 
     /// Videobitrate in kbit/s für die Bildhöhe, die wirklich aufgenommen wird.
-    pub fn kbit(&self, height: u32, codec: Codec) -> u32 {
+    pub fn kbit(&self, height: u32) -> u32 {
         let [low, medium, high] = match height {
             0..=800 => [5_000, 9_000, 15_000],
             801..=1200 => [10_000, 18_000, 32_000],
@@ -280,8 +269,7 @@ impl Settings {
             Quality::High => high,
         };
         // Doppelt so viele Bilder brauchen nicht doppelt so viele Bits, weil sie sich ähnlicher sind.
-        let saving = if codec == Codec::Hevc { 0.65 } else { 1.0 };
-        (at_60 as f64 * (self.fps as f64 / 60.0).powf(0.6) * saving) as u32
+        (at_60 as f64 * (self.fps as f64 / 60.0).powf(0.6)) as u32
     }
 
     pub fn load(file: &Path) -> Self {
@@ -334,12 +322,10 @@ mod tests {
     #[test]
     fn bitrate_grows_with_size_rate_and_quality() {
         let mut s = Settings::default();
-        let kbit = |s: &Settings, height| s.kbit(height, Codec::H264);
-        assert_eq!(kbit(&s, 1080), 18_000);
-        assert_eq!(s.kbit(1080, Codec::Hevc), 11_700);
-        assert!(kbit(&s, 720) < kbit(&s, 1080) && kbit(&s, 1080) < kbit(&s, 2160));
+        assert_eq!(s.kbit(1080), 18_000);
+        assert!(s.kbit(720) < s.kbit(1080) && s.kbit(1080) < s.kbit(2160));
         s.fps = 120;
-        assert!((18_001..36_000).contains(&kbit(&s, 1080)));
+        assert!((18_001..36_000).contains(&s.kbit(1080)));
     }
 
     #[test]

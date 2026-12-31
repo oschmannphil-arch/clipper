@@ -51,7 +51,7 @@ function draw() {
   document.body.classList.toggle("recording", recording);
   document.body.classList.toggle("taping", taping != null);
   $("status").textContent = statusText(view);
-  $("status").title = recording ? `${status.width} × ${status.height}, ${settings.encoderName(status.encoder)}${status.codec === "hevc" ? ", HEVC" : ""}` : "";
+  $("status").title = recording ? `${status.width} × ${status.height}, ${settings.encoderName(status.encoder)}` : "";
   $("rate").textContent = recording && rate ? t`${Math.min(rate, s.fps)} von ${s.fps} fps` : "";
   $("strip").setAttribute("aria-label", t`${Math.floor(buffered)} von ${buffer_seconds} Sekunden im Puffer`);
   $("fill").style.width = `${(100 * buffered) / buffer_seconds}%`;
