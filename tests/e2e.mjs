@@ -152,8 +152,12 @@ try {
   await until("neue Auflösung", 60, async () => (await state()).status.height === 720);
   const lengths = (await state()).settings.shortcuts.map((x) => x.seconds);
   check("Zwei schnelle Änderungen bleiben beide", lengths[0] === 10, lengths);
+  await pick("Pufferlänge", "120");
+  await until("längerer Puffer", 10, async () => (await state()).buffer_seconds === 120);
+  check("Pufferlänge einstellbar", (await main.textContent("#marks")).includes("Alles, 120 s"), await main.textContent("#marks"));
+  await pick("Pufferlänge", "0");
+  await until("Puffer wie die längste Taste", 10, async () => (await state()).buffer_seconds === 60);
   await buffered(12);
-  await show();
 
   let shown;
   let file = await created(".mp4", () => {
@@ -161,6 +165,8 @@ try {
   });
   let info = probe(file);
   check("F8 speichert 10 s in 720p mit vier Tonspuren", info.seconds >= 9 && info.seconds < 13 && info.height === 720 && info.audio === 4 && info.audible > info.seconds - 1 && !info.errors, info);
+  // Der Clip kam, während die Einstellungen offen waren.
+  await show();
   await until("Kachel", 10, () => main.locator(".clip").count());
   check("Einblendung", shown.startsWith("Clip gespeichert"), shown);
   const F9 = await created(".mp4", () => press("F9"));
@@ -269,8 +275,10 @@ try {
   await main.click('.tab:text-is("Tasten")');
   await row("Aufnahme starten und beenden").locator(".key").click();
   await main.keyboard.press("F8");
-  await sleep(400);
-  check("Doppelte Taste wird abgelehnt", (await main.textContent("#toast")).includes("doppelt"), await main.textContent("#toast"));
+  const pressed = Date.now();
+  const refused = await until("Meldung", 10, async () => (await main.textContent("#toast")).includes("doppelt")).catch(() => false);
+  check("Doppelte Taste wird abgelehnt", refused, { nach_ms: Date.now() - pressed, meldung: await main.textContent("#toast"),
+    taste: await row("Aufnahme starten und beenden").locator(".key").textContent(), eingestellt: (await state()).settings.record_key });
   const update = await main.evaluate(() => window.__TAURI__.core.invoke("check_update").catch((e) => `Fehler: ${e}`));
   check("Updatesuche antwortet", update === null || typeof update === "string" || update.version, update);
 

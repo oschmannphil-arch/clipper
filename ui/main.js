@@ -38,10 +38,17 @@ function draw() {
   $("status").title = recording ? `${status.width} × ${status.height}, ${settings.encoderName(status.encoder)}` : "";
   $("strip").setAttribute("aria-label", `${Math.floor(buffered)} von ${buffer_seconds} Sekunden im Puffer`);
   $("fill").style.width = `${(100 * buffered) / buffer_seconds}%`;
-  $("marks").replaceChildren(...s.shortcuts.map(({ keys, seconds }) => {
+  // Ist der Puffer länger als jede Taste, gibt es eine Marke für alles.
+  const marks = s.shortcuts.filter((x) => x.seconds <= buffer_seconds).map(({ keys, seconds }) => ({ name: keyName(keys), seconds }));
+  if (!marks.some((m) => m.seconds === buffer_seconds)) marks.push({ name: "Alles", seconds: buffer_seconds });
+  marks.sort((a, b) => a.seconds - b.seconds);
+  let right = "0px";
+  $("marks").replaceChildren(...marks.map(({ name, seconds }) => {
     const mark = el("button", { className: "mark", disabled: !buffered, title: `Die letzten ${lengthName(seconds)} speichern`,
-      onclick: () => invoke("save_clip", { seconds }) }, `${keyName(keys)}, ${seconds} s`);
-    mark.style.right = `${(100 * seconds) / buffer_seconds}%`;
+      onclick: () => invoke("save_clip", { seconds }) }, `${name}, ${seconds} s`);
+    // Kurze Längen rücken bei langem Puffer auseinander, damit die Beschriftungen lesbar bleiben.
+    right = `min(100%, max(${(100 * seconds) / buffer_seconds}%, ${right} + 84px))`;
+    mark.style.right = right;
     return mark;
   }));
   $("pause").textContent = view.paused ? "Puffer einschalten" : "Puffer ausschalten";
@@ -74,14 +81,14 @@ listen("saved", async ({ payload }) => {
   document.body.classList.remove("saved");
   void document.body.offsetWidth; // Animation neu starten
   document.body.classList.add("saved");
-  if (document.body.dataset.view === "library") await refresh(payload.id);
+  if (document.body.dataset.view !== "editor") await refresh(payload.id);
 });
 listen("failed", ({ payload }) => toast(payload));
 
 addEventListener("blur", () => document.body.classList.add("away"));
 addEventListener("focus", () => {
   document.body.classList.remove("away");
-  if (document.body.dataset.view === "library") refresh();
+  if (document.body.dataset.view !== "editor") refresh();
 });
 addEventListener("contextmenu", (event) => { if (event.target.tagName !== "INPUT") event.preventDefault(); });
 

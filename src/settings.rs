@@ -82,6 +82,8 @@ pub struct Settings {
     pub quality: Quality,
     pub encoder: Encoder,
     pub shortcuts: Vec<Shortcut>,
+    /// Pufferlänge in Sekunden, 0 = so lang wie die längste Taste.
+    pub buffer: u64,
     /// Leer = keine Taste.
     pub record_key: String,
     pub screenshot_key: String,
@@ -109,6 +111,7 @@ impl Default for Settings {
                 Shortcut { keys: "F8".into(), seconds: 30 },
                 Shortcut { keys: "F9".into(), seconds: 60 },
             ],
+            buffer: 0,
             record_key: "Alt+F9".into(),
             screenshot_key: "Alt+F8".into(),
             games: Vec::new(),
@@ -132,6 +135,9 @@ impl Settings {
         for shortcut in &mut self.shortcuts {
             shortcut.seconds = shortcut.seconds.clamp(5, 600);
         }
+        if self.buffer != 0 {
+            self.buffer = self.buffer.clamp(5, 600);
+        }
         if self.resolution != 0 {
             self.resolution = self.resolution.clamp(240, 4320);
         }
@@ -143,8 +149,11 @@ impl Settings {
         self
     }
 
-    /// So viel muss der Puffer für die längste Taste halten.
+    /// So viel hält der Puffer. Ist er kürzer als eine Taste, wird deren Clip entsprechend kürzer.
     pub fn buffer_seconds(&self) -> u64 {
+        if self.buffer != 0 {
+            return self.buffer;
+        }
         self.shortcuts.iter().map(|s| s.seconds).max().unwrap_or(30)
     }
 
@@ -202,6 +211,8 @@ mod tests {
         let s = Settings::load(&file);
         assert_eq!((s.buffer_seconds(), s.fps, s.audio.mic_volume, s.audio.separate), (600, 10, 2.0, true));
         assert_eq!(s.hotkeys(), ["F7", "Alt+F9", "Alt+F8"]);
+        assert_eq!(Settings { buffer: 30, ..s.clone() }.checked().buffer_seconds(), 30);
+        assert_eq!(Settings { buffer: 9999, ..s.clone() }.checked().buffer_seconds(), 600);
         s.save(&file).unwrap();
         assert_eq!(Settings::load(&file), s);
         std::fs::write(&file, "kaputt").unwrap();

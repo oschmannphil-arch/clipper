@@ -127,12 +127,16 @@ function shortcutRows(s) {
   return rows;
 }
 
-function estimate() {
-  const { kbit, settings: s, buffer_seconds } = view;
-  const size = (seconds) => megabytes((kbit * 1000 * seconds) / 8);
-  const longest = Math.max(...s.shortcuts.map((x) => x.seconds));
-  return `Ein Clip mit ${lengthName(s.shortcuts[0].seconds)} wird bis zu ${size(s.shortcuts[0].seconds)} groß. `
-    + `Der Puffer für ${lengthName(longest)} belegt bis zu ${size(buffer_seconds + 1)} Arbeitsspeicher.`;
+const estimate = (seconds) => megabytes((view.kbit * 1000 * seconds) / 8);
+
+function bufferRow(s) {
+  const longest = s.shortcuts.reduce((a, b) => (b.seconds > a.seconds ? b : a));
+  const lengths = [...new Set([15, 30, 60, 120, 180, 300, 600, s.buffer || 60])].sort((a, b) => a - b);
+  const short = longest.seconds > view.buffer_seconds
+    ? ` ${keyName(longest.keys)} speichert damit höchstens ${lengthName(view.buffer_seconds)}.` : "";
+  return select("Pufferlänge", [[0, `Wie die längste Taste (${lengthName(longest.seconds)})`], ...lengths.map((n) => [n, lengthName(n)])],
+    s.buffer, (buffer) => change({ buffer: Number(buffer) }),
+    `So weit kannst du zurück speichern. Belegt bis zu ${estimate(view.buffer_seconds + 1)} Arbeitsspeicher.${short}`);
 }
 
 const section = (title, ...rows) => ({ title, rows });
@@ -165,9 +169,11 @@ function draw() {
   const sections = [
     section("Aufnahme",
       sourceRow(s.source),
+      bufferRow(s),
       choice("Auflösung", [[720, "720p"], [1080, "1080p"], [1440, "1440p"], [0, "Nativ"]], s.resolution, (resolution) => change({ resolution })),
       choice("Bilder pro Sekunde", [[30, "30"], [60, "60"], [120, "120"]], s.fps, (fps) => change({ fps })),
-      choice("Qualität", [["low", "Niedrig"], ["medium", "Mittel"], ["high", "Hoch"]], s.quality, (quality) => change({ quality }), estimate()),
+      choice("Qualität", [["low", "Niedrig"], ["medium", "Mittel"], ["high", "Hoch"]], s.quality, (quality) => change({ quality }),
+        `Ein Clip mit ${lengthName(s.shortcuts[0].seconds)} wird bis zu ${estimate(s.shortcuts[0].seconds)} groß.`),
       select("Encoder", encoderNames.filter(([k]) => has(k) || k === s.encoder), s.encoder, (encoder) => change({ encoder }),
         view.encoders?.length === 0 ? "Keine passende Grafikkarte gefunden, es rechnet die CPU." : "Die Grafikkarte kostet im Spiel kaum Leistung."),
       row("Eigene Spiele", el("input", {
@@ -188,7 +194,8 @@ function draw() {
       ...(a.mic_on ? [
         select("Mikrofon", [["", "Standard"], ...choices.microphones.map((n) => [n, n])], a.mic, (mic) => changeAudio({ mic })),
         volume("Lautstärke Mikrofon", a.mic_volume, (mic_volume) => changeAudio({ mic_volume })),
-        toggle("Rauschen unterdrücken", a.noise_suppression, (noise_suppression) => changeAudio({ noise_suppression })),
+        toggle("Rauschen und Tastatur unterdrücken", a.noise_suppression, (noise_suppression) => changeAudio({ noise_suppression }),
+          "Das Mikrofon geht nur auf, wenn du sprichst. Sehr leises Sprechen kann dabei wegfallen."),
         optionalKey("Push-to-Talk", a.push_to_talk, (push_to_talk) => changeAudio({ push_to_talk }), { single: true }, "Ohne Taste ist das Mikrofon immer offen."),
       ] : [])),
     section("Meldungen",

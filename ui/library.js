@@ -48,7 +48,7 @@ function railItem(label, count, active, onclick) {
 }
 
 function drawRail() {
-  const pick = (next) => () => { filter = next; show("library"); draw(); };
+  const pick = (next) => () => { filter = next; show("library"); draw(); refresh(); };
   const inLibrary = document.body.dataset.view === "library";
   $("filters").replaceChildren(...kinds.map(([kind, label, test]) =>
     railItem(label, clips.filter(test).length, inLibrary && !filter.game && filter.kind === kind, pick({ kind }))));

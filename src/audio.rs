@@ -214,11 +214,64 @@ pub fn key_code(name: &str) -> Option<i32> {
 struct Denoiser {
     state: Box<nnnoiseless::DenoiseState<'static>>,
     pending: Vec<f32>,
+    /// Zustand der beiden Filterstufen gegen Tischvibrationen.
+    low_cut: [[f32; 2]; 2],
+    /// Schon entrauscht, wartet auf die Entscheidung des Tors.
+    ahead: VecDeque<[f32; nnnoiseless::FRAME_SIZE]>,
+    gate: Gate,
+    volume: f32,
+}
+
+/// Lässt nur Sprache durch. RNNoise dämpft Rauschen, aber Tastenanschläge kommen als Klicks und tiefes
+/// Grummeln durch. Es schätzt jedoch alle 10 ms, wie wahrscheinlich gerade jemand spricht.
+#[derive(Default)]
+struct Gate {
+    speech: u32,
+    open: u32,
+}
+
+impl Gate {
+    /// So viele Blöcke zu 10 ms hängt der Ton hinterher, damit Wortanfänge nicht fehlen.
+    const AHEAD: usize = 8;
+
+    /// Gemessen: Sprache erreicht fast immer 1,0, Tippen und Vibration bleiben unter 0,9.
+    fn is_open(&mut self, probability: f32) -> bool {
+        self.speech = if probability > 0.9 { self.speech + 1 } else { 0 };
+        self.open = match probability {
+            _ if self.speech >= 3 => 40,
+            p if p > 0.5 && self.open > 0 => 40,
+            _ => self.open.saturating_sub(1),
+        };
+        self.open > 0
+    }
+}
+
+/// Hochpass bei 100 Hz mit 24 dB pro Oktave.
+fn cut_low(samples: &mut [f32], state: &mut [[f32; 2]; 2]) {
+    let (sin, cos) = (2.0 * std::f32::consts::PI * 100.0 / RATE as f32).sin_cos();
+    for (q, z) in [0.541, 1.307].into_iter().zip(state) {
+        let alpha = sin / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let (b0, a1, a2) = ((1.0 + cos) / 2.0 / a0, -2.0 * cos / a0, (1.0 - alpha) / a0);
+        for sample in samples.iter_mut() {
+            let out = b0 * *sample + z[0];
+            z[0] = -2.0 * b0 * *sample - a1 * out + z[1];
+            z[1] = b0 * *sample - a2 * out;
+            *sample = out;
+        }
+    }
 }
 
 impl Denoiser {
     fn new() -> Self {
-        Denoiser { state: nnnoiseless::DenoiseState::new(), pending: Vec::new() }
+        Denoiser {
+            state: nnnoiseless::DenoiseState::new(),
+            pending: Vec::new(),
+            low_cut: Default::default(),
+            ahead: VecDeque::new(),
+            gate: Gate::default(),
+            volume: 0.0,
+        }
     }
 
     fn process(&mut self, frames: &[Frame]) -> Vec<Frame> {
@@ -226,10 +279,20 @@ impl Denoiser {
         self.pending.extend(frames.iter().map(|[l, r]| (l + r) / 2.0 * 32767.0));
         let mut out = Vec::new();
         while self.pending.len() >= nnnoiseless::FRAME_SIZE {
-            let block: Vec<f32> = self.pending.drain(..nnnoiseless::FRAME_SIZE).collect();
+            let mut block: Vec<f32> = self.pending.drain(..nnnoiseless::FRAME_SIZE).collect();
+            cut_low(&mut block, &mut self.low_cut);
             let mut clean = [0.0; nnnoiseless::FRAME_SIZE];
-            self.state.process_frame(&mut clean, &block);
-            out.extend(clean.map(|s| [s / 32767.0; 2]));
+            let probability = self.state.process_frame(&mut clean, &block);
+            self.ahead.push_back(clean);
+            let open = self.gate.is_open(probability);
+            if self.ahead.len() > Gate::AHEAD {
+                // In 10 ms auf, in 50 ms zu, sonst knackt es.
+                let step = if open { 1.0 } else { -0.2 } / nnnoiseless::FRAME_SIZE as f32;
+                for sample in self.ahead.pop_front().unwrap() {
+                    self.volume = (self.volume + step).clamp(0.0, 1.0);
+                    out.push([sample * self.volume / 32767.0; 2]);
+                }
+            }
         }
         out
     }
@@ -549,9 +612,29 @@ mod tests {
             .collect();
         let power = |f: &[Frame]| f.iter().map(|s| s[0] * s[0]).sum::<f32>() / f.len() as f32;
         let clean = Denoiser::new().process(&hiss);
-        assert_eq!(clean.len(), hiss.len());
-        // RNNoise lernt das Rauschen erst über ein paar Sekunden kennen.
-        let ratio = power(&hiss) / power(&clean[4 * RATE..]);
-        assert!(ratio > 5.0, "nur {ratio}-mal leiser");
+        assert_eq!(clean.len(), hiss.len() - Gate::AHEAD * nnnoiseless::FRAME_SIZE);
+        // Ohne Sprache bleibt das Tor zu.
+        assert_eq!(power(&clean[RATE..]), 0.0);
+    }
+
+    #[test]
+    fn gate_opens_for_speech_only() {
+        let mut gate = Gate::default();
+        let mut run = |probability: f32, blocks: usize| (0..blocks).filter(|_| gate.is_open(probability)).count();
+        assert_eq!(run(0.85, 100), 0); // Tischvibration
+        assert_eq!((run(0.97, 2), run(0.1, 10)), (0, 0)); // einzelner Anschlag
+        assert_eq!(run(1.0, 50), 48);
+        assert_eq!(run(0.6, 100), 100); // leises Wortende
+        assert_eq!(run(0.1, 100), 39); // kurze Pause überbrücken, dann zu
+    }
+
+    #[test]
+    fn low_cut_removes_rumble_and_keeps_voice() {
+        let level = |hz: f32| {
+            let mut wave: Vec<f32> = (0..RATE).map(|i| (i as f32 * hz * std::f32::consts::TAU / RATE as f32).sin()).collect();
+            cut_low(&mut wave, &mut Default::default());
+            wave[RATE / 2..].iter().fold(0.0f32, |max, s| max.max(s.abs()))
+        };
+        assert!(level(40.0) < 0.05 && level(200.0) > 0.9, "{} {}", level(40.0), level(200.0));
     }
 }
