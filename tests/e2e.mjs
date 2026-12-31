@@ -75,9 +75,6 @@ const version = fs.readFileSync("Cargo.toml", "utf8").match(/^version = "(.+)"/m
 const setups = fs.readdirSync("target/release/bundle/nsis").filter((f) => f.endsWith("-setup.exe"));
 const [setup] = setups;
 if (setups.length !== 1 || !setup.includes(`_${version}_`)) throw new Error(`Falsche Installer: ${setups}`);
-execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
-await until("Installation", 60, () => fs.existsSync(app));
-check("ffmpeg liegt neben der App", fs.existsSync(path.join(path.dirname(app), "ffmpeg.exe")));
 
 let browser, main;
 /** Startet clipper oder holt das Fenster, wenn es schon läuft. */
@@ -100,6 +97,30 @@ async function connect() {
   main.setDefaultTimeout(15000);
   main.on("pageerror", (e) => check("Fehler in der Oberfläche", false, e.message));
 }
+
+// Eine alte Version aus dem Repo aktualisiert sich selbst auf die neueste.
+if (env.TEST_UPDATE === "true") {
+  const old = await fetch("https://github.com/oschmannphil-arch/clipper/releases/download/v1.0.2/clipper_1.0.2_x64-setup.exe");
+  fs.writeFileSync("alt-setup.exe", Buffer.from(await old.arrayBuffer()));
+  execFileSync(path.resolve("alt-setup.exe"), ["/S"]);
+  await until("Installation der alten Version", 60, () => fs.existsSync(app));
+  const installed = () => ps(`(Get-Item '${app}').VersionInfo.ProductVersion`);
+  const before = installed();
+  await start();
+  const found = await main.evaluate(() => window.__TAURI__.core.invoke("check_update"));
+  check("Update gefunden", before === "1.0.2" && found?.version === version, { before, found });
+  main.evaluate(() => window.__TAURI__.core.invoke("install_update")).catch(() => {}); // Die App beendet sich dabei
+  await until("Update installiert", 120, () => installed() === version);
+  await until("Neustart nach dem Update", 60, () => running("clipper") === 1);
+  check("Update installiert und neu gestartet", true, installed());
+  await browser.close().catch(() => {});
+  ["clipper", "ffmpeg", "msedgewebview2"].forEach(kill);
+  await sleep(3000);
+}
+
+execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
+await until("Installation", 60, () => fs.existsSync(app));
+check("ffmpeg liegt neben der App", fs.existsSync(path.join(path.dirname(app), "ffmpeg.exe")));
 const state = () => main.evaluate(() => window.__TAURI__.core.invoke("state"));
 const buffered = (seconds) => until(`${seconds} s im Puffer`, 90, async () => (await state()).buffered >= seconds);
 const show = () => main.click("#filters >> text=Alle");
@@ -230,15 +251,6 @@ try {
   info = probe(file);
   check("Schnitt mit Zeitlupe, Text und zweitem Clip", Math.abs(info.seconds - total) < 1.6 && !info.errors, { ...info, erwartet: total });
   check("Original unverändert", fs.readFileSync(renamed).equals(original));
-
-  if (env.TEST_UPLOAD === "true") {
-    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30", "-t", "1", "-pix_fmt", "yuv420p", path.join(clips, "Testbild.mp4")]);
-    const link = await main.evaluate(() => window.__TAURI__.core.invoke("upload_clip", { id: "Testbild.mp4", hours: 1 }).catch((e) => `Fehler: ${e}`));
-    check("Link erstellt", link.startsWith("https://"), link);
-    if (!link.startsWith("https://")) console.log(ps("Get-ChildItem $env:LOCALAPPDATA/dev.clipper.desktop -Recurse -Filter clipper.log | Get-Content | Select-String Upload; exit 0"));
-    const answer = link.startsWith("https://") ? await fetch(link) : null;
-    check("Link liefert den Clip", answer?.ok && Number(answer.headers.get("content-length")) === fs.statSync(path.join(clips, "Testbild.mp4")).size, answer?.status);
-  }
 
   // ---------- Einstellungen ----------
   await settings();

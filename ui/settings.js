@@ -57,13 +57,15 @@ function volume(label, value, onpick) {
 /** Knopf, der auf die nächste Taste wartet. `single` erlaubt jede einzelne Taste und Maustasten. */
 export function keyButton(keys, onpick, { single = false } = {}) {
   const button = el("button", { className: "key" }, keys ? keyName(keys) : "Keine");
-  const reset = () => { button.classList.remove("listening"); button.textContent = keys ? keyName(keys) : "Keine"; };
-  button.onclick = () => { button.classList.add("listening"); button.textContent = "Taste drücken"; };
+  const stop = () => { button.classList.remove("listening"); release("key"); };
+  const reset = () => { button.textContent = keys ? keyName(keys) : "Keine"; stop(); };
+  const pick = (key) => { stop(); onpick(key); };
+  button.onclick = () => { busy.add("key"); button.classList.add("listening"); button.textContent = "Taste drücken"; };
   button.onblur = reset;
   button.onmousedown = (event) => {
     if (!single || !button.classList.contains("listening") || event.button === 0 || event.button === 2) return;
     event.preventDefault();
-    onpick({ 1: "Mouse3", 3: "Mouse4", 4: "Mouse5" }[event.button]);
+    pick({ 1: "Mouse3", 3: "Mouse4", 4: "Mouse5" }[event.button]);
   };
   button.onkeydown = (event) => {
     if (!button.classList.contains("listening")) return;
@@ -71,14 +73,14 @@ export function keyButton(keys, onpick, { single = false } = {}) {
     event.stopPropagation();
     if (event.repeat || !event.code) return;
     if (event.code === "Escape") return reset();
-    if (single) return onpick(event.code);
+    if (single) return pick(event.code);
     if (/^(Control|Shift|Alt|Meta|OS)/.test(event.code)) return;
     // Ein einzelner Buchstabe wäre sonst in jedem anderen Programm blockiert.
     if (!/^F\d+$/.test(event.code) && !event.ctrlKey && !event.altKey) {
       return toast("Nimm eine F-Taste oder kombiniere mit Strg oder Alt.");
     }
     const parts = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.code];
-    onpick(parts.filter(Boolean).join("+"));
+    pick(parts.filter(Boolean).join("+"));
   };
   return button;
 }
@@ -138,20 +140,23 @@ const section = (title, ...rows) => ({ title, rows });
 const encoderNames = [["auto", "Automatisch"], ["nvenc", "NVIDIA (NVENC)"], ["amf", "AMD (AMF)"], ["qsv", "Intel (Quick Sync)"], ["cpu", "CPU"]];
 export const encoderName = (key) => encoderNames.find(([k]) => k === key)?.[1] ?? key;
 
-/* Wird zwischen Drücken und Loslassen neu gezeichnet, geht der Klick verloren. */
-let pressed = false;
+/* Neu zeichnen ersetzt alle Felder. Solange jemand klickt, tippt oder eine Taste wählt, wartet es. */
+const busy = new Set();
 let late = false;
-addEventListener("pointerdown", () => { pressed = true; }, true);
-for (const end of ["pointerup", "pointercancel"]) {
-  addEventListener(end, () => {
-    pressed = false;
-    if (late) setTimeout(draw); // erst nach dem Klick
-  }, true);
+function release(what) {
+  busy.delete(what);
+  if (late && !busy.size) setTimeout(draw); // erst nach dem Klick
 }
+addEventListener("pointerdown", () => busy.add("pointer"), true);
+addEventListener("pointerup", () => release("pointer"), true);
+addEventListener("pointercancel", () => release("pointer"), true);
+$("settings").addEventListener("input", (event) => busy.add(event.target), true);
+$("settings").addEventListener("change", (event) => release(event.target), true);
+$("settings").addEventListener("focusout", (event) => release(event.target), true);
 
 function draw() {
   if (!view || $("settings").hidden) return;
-  late = pressed;
+  late = busy.size > 0;
   if (late) return;
   const s = view.settings;
   const a = s.audio;

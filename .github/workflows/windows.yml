@@ -48,8 +48,8 @@ jobs:
           npm install --no-save --no-package-lock playwright-core@1.66.1
           node tests/e2e.mjs
         env:
-          # Nur bei Handstart: lädt ein Testbild für eine Stunde hoch.
-          TEST_UPLOAD: ${{ github.event_name == 'workflow_dispatch' }}
+          # Nur bei Handstart, denn dafür muss die neue Version schon veröffentlicht sein.
+          TEST_UPDATE: ${{ github.event_name == 'workflow_dispatch' }}
 
       - if: always()
         uses: actions/upload-artifact@v7
