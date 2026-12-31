@@ -61,7 +61,8 @@ function draw() {
   if ($("notice").dataset.text !== (text ?? "")) {
     $("notice").dataset.text = text ?? "";
     $("notice").hidden = !text;
-    $("notice").replaceChildren(text ?? "", ...(update && text?.startsWith("Version") ? [el("button", { onclick: settings.installUpdate }, "Jetzt installieren")] : []));
+    $("notice").replaceChildren(text ?? "", ...(update && text?.startsWith("Version") ? [el("button", { onclick: settings.installUpdate }, "Jetzt installieren"),
+      el("button", { className: "quiet", onclick: settings.showChangelog }, "Was ist neu")] : []));
   }
 }
 

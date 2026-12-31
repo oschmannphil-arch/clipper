@@ -80,5 +80,7 @@ jobs:
           if ($LASTEXITCODE) { throw "GitHub antwortet nicht" }
           if ($releases -contains $tag) { "$tag gibt es schon"; exit 0 }
           $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          gh release create $tag $setup.FullName --target $env:GITHUB_SHA --title "clipper $($tag.Substring(1))" --notes-file RELEASE.md
+          node tests/notes.mjs $tag.Substring(1)
+          if ($LASTEXITCODE) { throw "Keine Änderungsliste" }
+          gh release create $tag $setup.FullName --target $env:GITHUB_SHA --title "clipper $($tag.Substring(1))" --notes-file notes.md
           if ($LASTEXITCODE) { throw "Release nicht angelegt" }

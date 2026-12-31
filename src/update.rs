@@ -8,6 +8,7 @@ use crate::capture::command;
 
 #[derive(Deserialize)]
 struct Release {
+    body: Option<String>,
     tag_name: String,
     assets: Vec<Asset>,
 }
@@ -23,6 +24,8 @@ struct Asset {
 #[derive(Clone, Serialize)]
 pub struct Update {
     pub version: String,
+    /// Die Stichpunkte aus der Beschreibung des Releases.
+    notes: Vec<String>,
     #[serde(skip)]
     url: String,
     #[serde(skip)]
@@ -40,7 +43,9 @@ fn newer(release: Release, current: &str) -> Option<Update> {
     let asset = release.assets.into_iter().find(|a| a.name.ends_with("-setup.exe"))?;
     let repository = format!("{}/releases/download/", env!("CARGO_PKG_REPOSITORY"));
     let sha256 = asset.digest?.strip_prefix("sha256:")?.to_lowercase();
+    let body = release.body.unwrap_or_default();
     asset.browser_download_url.starts_with(&repository).then(|| Update {
+        notes: body.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.trim().to_string()).collect(),
         version: release.tag_name.trim_start_matches('v').to_string(),
         url: asset.browser_download_url,
         sha256,
@@ -119,7 +124,13 @@ mod tests {
     fn release(tag: &str, url: &str) -> Release {
         let digest = Some("sha256:AB".into());
         let asset = Asset { name: "clipper_1.0.0_x64-setup.exe".into(), browser_download_url: url.into(), digest };
-        Release { tag_name: tag.into(), assets: vec![asset] }
+        Release { body: Some("- Eins\r\n- Zwei\r\n\r\nLade die Datei.".into()), tag_name: tag.into(), assets: vec![asset] }
+    }
+
+    #[test]
+    fn changelog_starts_with_this_version() {
+        let first = include_str!("../ui/changelog.js").split("version: \"").nth(1).unwrap();
+        assert!(first.starts_with(concat!(env!("CARGO_PKG_VERSION"), "\"")), "ui/changelog.js ergänzen");
     }
 
     #[test]
@@ -127,6 +138,7 @@ mod tests {
         let ours = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download/v1.10.0/clipper-setup.exe");
         let update = newer(release("v1.10.0", ours), "1.9.3").unwrap();
         assert_eq!((update.version.as_str(), update.sha256.as_str()), ("1.10.0", "ab"));
+        assert_eq!(update.notes, ["Eins", "Zwei"]);
         assert!(newer(release("v1.9.3", ours), "1.9.3").is_none());
         assert!(newer(release("v1.8.0", ours), "1.9.3").is_none());
         assert!(newer(release("v2.0.0", "https://example.com/clipper-setup.exe"), "1.9.3").is_none());

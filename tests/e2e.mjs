@@ -123,6 +123,10 @@ if (env.TEST_UPDATE === "true") {
 
 execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
 await until("Installation", 60, () => fs.existsSync(app));
+const shortcut = path.join(ps("[Environment]::GetFolderPath('Desktop')"), "clipper.lnk");
+fs.rmSync(shortcut, { force: true });
+execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/P"]); // So ruft die App ihr Update auf
+check("Update legt keine Desktop-Verknüpfung an", !fs.existsSync(shortcut));
 check("ffmpeg liegt neben der App", fs.existsSync(path.join(path.dirname(app), "ffmpeg.exe")));
 const state = () => main.evaluate(() => window.__TAURI__.core.invoke("state"));
 const buffered = (seconds) => until(`${seconds} s im Puffer`, 90, async () => (await state()).buffered >= seconds);
@@ -272,6 +276,12 @@ try {
   await row("Mit Windows starten").locator("input").click();
   await until("Autostart aus", 10, () => run() === "");
   check("Autostart an und aus", true);
+  await main.click("text=Was ist neu");
+  const news = await until("Änderungsliste", 5, () => main.textContent("#changelog-list"));
+  await main.screenshot({ path: "bericht/neu.png" });
+  await main.click("#changelog-close");
+  check("Was ist neu", news.startsWith(`Version ${version}`), news.slice(0, 80));
+  await until("Änderungsliste geleert", 5, async () => !(await main.textContent("#changelog-list")));
   await main.click('.tab:text-is("Tasten")');
   await row("Aufnahme starten und beenden").locator(".key").click();
   await main.keyboard.press("F8");

@@ -216,6 +216,7 @@ function draw() {
       toggle("Automatisch nach Updates suchen", s.auto_update, (auto_update) => change({ auto_update })),
       row(`Version ${view.version}`, el("div", { className: "pair" },
         el("button", { className: "quiet", onclick: () => attempt("open_log") }, "Protokoll öffnen"),
+        el("button", { className: "quiet", onclick: showChangelog }, "Was ist neu"),
         view.update
           ? el("button", { className: "primary", onclick: installUpdate }, `Version ${view.update.version} installieren`)
           : el("button", { onclick: async () => {
@@ -237,6 +238,17 @@ function draw() {
   if (focused) $("settings").querySelector('.tab[aria-current="true"]').focus();
   $("settings").scrollTop = top;
 }
+
+/** Die Liste wird erst hier geladen und beim Schließen wieder verworfen. */
+export async function showChangelog() {
+  const { default: versions } = await import("./changelog.js");
+  const next = view.update?.notes.length ? [{ version: `${view.update.version}, noch nicht installiert`, changes: view.update.notes }] : [];
+  $("changelog-list").replaceChildren(...[...next, ...versions].flatMap(({ version, changes }) =>
+    [el("h3", {}, `Version ${version}`), el("ul", {}, ...changes.map((text) => el("li", {}, text)))]));
+  $("changelog").showModal();
+}
+$("changelog").onclose = () => $("changelog-list").replaceChildren();
+$("changelog-close").onclick = () => $("changelog").close();
 
 export async function installUpdate() {
   toast("Update wird geladen, clipper startet gleich neu.");
