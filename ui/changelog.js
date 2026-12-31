@@ -1,5 +1,8 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.0.9", changes: [
+    "Keine Standbilder mehr in Clips: Solange das Fenster offen war, hat clipper seine eigene Aufnahme immer wieder bis zu 0,7 Sekunden angehalten.",
+  ] },
   { version: "1.0.8", changes: [
     "Flüssigere Clips vom ganzen Bildschirm: Windows meldet jetzt jedes neue Bild, statt dass clipper im ungenauen Takt nachsieht.",
     "Jede Clip-Taste kann ihren eigenen Ton haben: ganzer Ton, nur das Spiel oder Spiel und Mikrofon ohne Discord.",

@@ -87,10 +87,12 @@ fn state(app: State<App>) -> View {
         _ => 1080,
     };
     let tracks = if settings.audio.separate { 4 } else { 1 };
+    // Eigene Zeile: Im Ausdruck unten bliebe der Puffer gesperrt, bis alle Felder fertig sind.
+    let buffered = app.recorder.ring.lock().unwrap().buffered().as_secs_f64();
     View {
         status,
         paused: app.recorder.paused(),
-        buffered: app.recorder.ring.lock().unwrap().buffered().as_secs_f64(),
+        buffered,
         buffer_seconds: settings.buffer_seconds(),
         taping: app.recorder.taping_seconds(),
         game: app.recorder.game(),

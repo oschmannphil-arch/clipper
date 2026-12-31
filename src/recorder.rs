@@ -170,21 +170,32 @@ impl Recorder {
             // und Größe. Und eine laufende Aufnahme soll kein Fensterwechsel zerteilen.
             let stable = before == now;
             before = now.clone();
-            let mut target = self.target.lock().unwrap();
-            if stable && *target != now {
-                // Ist das Fenster zu, käme sonst nur noch Ton ohne Bild.
-                let window = target.as_ref().map(|t| &t.grab).filter(|g| matches!(g, Grab::Window { .. }));
-                let gone = now.as_ref().is_none_or(|new| window.is_some_and(|old| *old != new.grab));
-                if self.tape.lock().unwrap().is_none() || gone {
-                    *target = now;
-                    drop(target);
-                    self.interrupt();
-                }
-            } else if stable && let (Some(old), Some(new)) = (target.as_mut(), now) {
-                old.game = new.game;
+            // Eigene Funktion, damit die Sperre vor der Pause weg ist. Wer das Ziel wissen will, hielt sonst
+            // so lange den Puffer an, und der Aufnahme fehlten Bilder.
+            if stable && self.retarget(now) {
+                self.interrupt();
             }
             std::thread::sleep(Duration::from_millis(700));
         }
+    }
+
+    /// Übernimmt das neue Ziel. `true` heißt, die Aufnahme muss dafür neu starten.
+    fn retarget(&self, now: Option<Target>) -> bool {
+        let mut target = self.target.lock().unwrap();
+        if *target == now {
+            if let (Some(old), Some(new)) = (target.as_mut(), now) {
+                old.game = new.game;
+            }
+            return false;
+        }
+        // Ist das Fenster zu, käme sonst nur noch Ton ohne Bild.
+        let window = target.as_ref().map(|t| &t.grab).filter(|g| matches!(g, Grab::Window { .. }));
+        let gone = now.as_ref().is_none_or(|new| window.is_some_and(|old| *old != new.grab));
+        let restart = self.tape.lock().unwrap().is_none() || gone;
+        if restart {
+            *target = now;
+        }
+        restart
     }
 
     /// Nimmt auf, solange das Programm lebt. Läuft in einem eigenen Thread.
@@ -301,3 +312,24 @@ impl Recorder {
 
 /// Rohdatei einer laufenden Aufnahme. Nach einem Absturz lassen sich solche Dateien noch retten.
 pub const TAPE_SUFFIX: &str = ".aufnahme.ts";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Die Oberfläche fragt jede Sekunde. Wartet sie dabei, verliert die Aufnahme Bilder.
+    #[test]
+    fn watching_never_blocks_questions() {
+        let recorder = Arc::new(Recorder::new(Settings::default(), |_| {}));
+        let watcher = recorder.clone();
+        std::thread::spawn(move || watcher.watch());
+        let (start, mut longest) = (Instant::now(), Duration::ZERO);
+        while start.elapsed() < Duration::from_millis(1600) {
+            let asked = Instant::now();
+            recorder.game();
+            longest = longest.max(asked.elapsed());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(longest < Duration::from_millis(200), "{longest:?}");
+    }
+}
