@@ -56,10 +56,10 @@ function files(kind = ".mp4") {
     .map((f) => path.join(clips, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
 }
 /** Wartet auf eine neue Datei, während `action` läuft. */
-async function created(kind, action) {
+async function created(kind, action, seconds = 40) {
   const before = new Set(files(kind));
   await action();
-  return until(`neue Datei ${kind}`, 40, () => files(kind).find((f) => !before.has(f)));
+  return until(`neue Datei ${kind}`, seconds, () => files(kind).find((f) => !before.has(f)));
 }
 function probe(file) {
   const out = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", file], { encoding: "utf8" }));
@@ -126,11 +126,11 @@ if (env.TEST_UPDATE === "true") {
   await start();
   const toast = () => ps(`[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime];
     [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('dev.clipper.desktop') | ForEach-Object { $_.Content.InnerText }; exit 0`);
-  await until("Benachrichtigung", 30, () => toast().includes(`clipper ${version} ist da`)).catch(() => {});
-  check("Benachrichtigung über das Update", toast().includes(`clipper ${version} ist da`), toast());
+  await until("Benachrichtigung", 30, () => toast().includes(`clipper ${version} is available`)).catch(() => {});
+  check("Benachrichtigung über das Update", toast().includes(`clipper ${version} is available`), toast());
   await until("Hinweis im Fenster", 15, async () => (await main.textContent("#notice")).includes(version));
   check("Hinweis im Fenster", before === "0.9.0", { before, text: await main.textContent("#notice") });
-  await main.click("#notice >> text=Jetzt installieren", { noWaitAfter: true }).catch(() => {}); // Die App beendet sich dabei
+  await main.click("#notice >> text=Install now", { noWaitAfter: true }).catch(() => {}); // Die App beendet sich dabei
   await until("Update installiert", 120, () => installed() === version);
   await until("Neustart nach dem Update", 60, () => running("clipper") === 1);
   check("Update installiert und neu gestartet", true, installed());
@@ -166,12 +166,24 @@ spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=
 // Ein Steam-Ordner mit den Spielen, die clipper für Auto-Clips einstellen muss.
 const steam = path.join(env.RUNNER_TEMP, "Steam");
 const csConfig = path.join(steam, "steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/gamestate_integration_clipper.cfg");
+const dotaConfig = path.join(steam, "steamapps/common/dota 2 beta/game/dota/cfg/gamestate_integration/gamestate_integration_clipper.cfg");
 const rlConfigs = [path.join(ps("[Environment]::GetFolderPath('MyDocuments')"), "My Games/Rocket League/TAGame/Config/TAStatsAPI.ini"),
   path.join(steam, "steamapps/common/rocketleague/TAGame/Config/DefaultStatsAPI.ini")];
 const rates = () => rlConfigs.map((file) => fs.readFileSync(file, "utf8").match(/PacketSendRate=(.*)\r/)[1]).join();
-[csConfig, ...rlConfigs].forEach((file) => fs.mkdirSync(path.dirname(file), { recursive: true }));
+// Den Unterordner für Dota 2 legt clipper selbst an.
+[csConfig, path.dirname(dotaConfig), ...rlConfigs, path.join(steam, "steamapps/common/FPSAimTrainer/FPSAimTrainer/stats/x")].forEach((file) => fs.mkdirSync(path.dirname(file), { recursive: true }));
 rlConfigs.forEach((file) => fs.writeFileSync(file, "[TAGame.MatchStatsExporter_TA]\r\nPort=49125\r\nPacketSendRate=0\r\n"));
 ps(`[void](New-Item 'HKCU:\\Software\\Valve\\Steam' -Force); Set-ItemProperty 'HKCU:\\Software\\Valve\\Steam' SteamPath '${steam.replaceAll("\\", "/")}'`);
+
+// Echte Spielszene mit fünf Kills in Overwatch. Davor und danach laufen ihre ersten zwei Sekunden in Schleife.
+const scene = "https://raw.githubusercontent.com/dawhn/crispy-test-resources/4dc1aebf35b9aef5705ee053a500907ec81f2318/videos/main-video-overwatch.mp4";
+const film = async (out, ...args) => {
+  if (!fs.existsSync("szene.mp4")) fs.writeFileSync("szene.mp4", Buffer.from(await (await fetch(scene)).arrayBuffer()));
+  spawnSync("ffmpeg", ["-v", "error", "-y", "-i", "szene.mp4", ...args, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p", out], { stdio: "inherit" });
+  return [path.resolve(out)];
+};
+const small = "[0:v]fps=30,scale=1000:562";
+const calm = (seconds) => `trim=0:2,loop=${seconds / 2 - 1}:60,setpts=N/30/TB`;
 
 let game;
 try {
@@ -181,10 +193,17 @@ try {
   check("Aufnahme läuft", true, first.status);
   check("Tasten frei", first.taken.length === 0, first.taken);
   // Beim ersten Öffnen misst clipper einmal, was der PC schafft.
-  const answered = await until("Vorschlag", 90, async () => (await state()).settings.tuned || (await main.locator("#notice").textContent()).startsWith("Dein PC schafft"));
+  const answered = await until("Vorschlag", 90, async () => (await state()).settings.tuned || (await main.locator("#notice").textContent()).startsWith("Your PC can record"));
   check("Vorschlag nach dem ersten Start", answered, await main.textContent("#notice"));
-  if (!(await state()).settings.tuned) await main.click("#notice >> text=Nicht jetzt");
+  if (!(await state()).settings.tuned) await main.click("#notice >> text=Not now");
   await until("Vorschlag beantwortet", 10, async () => (await state()).settings.tuned);
+  const english = await main.textContent("#save");
+  await settings();
+  await main.click('.tab:text-is("App")');
+  await main.screenshot({ path: "bericht/englisch.png" });
+  await pick("Language", "de");
+  await until("Deutsch", 20, async () => (await main.textContent("#save").catch(() => "")) === "Clip speichern");
+  check("Startet auf Englisch, Deutsch lässt sich einstellen", english === "Save clip" && (await state()).settings.language === "de", english);
   await settings();
   await until("Encoder gesucht", 60, async () => (await state()).encoders);
   const choices = await main.evaluate(() => window.__TAURI__.core.invoke("choices"));
@@ -235,11 +254,11 @@ try {
   // ---------- Spiel erkennen ----------
   const ffplay = ps("(Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName");
   /** Startet ein Programm, das für clipper aussieht wie das Spiel `name` aus Steam. */
-  const play = async (name) => {
+  const play = async (name, input = ["-f", "lavfi", "-i", "testsrc2=s=800x450:r=30"]) => {
     const folder = path.join(steam, "steamapps", "common", name);
     fs.mkdirSync(folder, { recursive: true });
     fs.copyFileSync(ffplay, path.join(folder, "testspiel.exe"));
-    game = spawn(path.join(folder, "testspiel.exe"), ["-loglevel", "error", "-window_title", `${name} Fenster`, "-f", "lavfi", "-i", "testsrc2=s=800x450:r=30"],
+    game = spawn(path.join(folder, "testspiel.exe"), ["-loglevel", "error", "-window_title", `${name} Fenster`, ...input],
       { stdio: "ignore", env: { ...env, SDL_RENDER_DRIVER: "software", SDL_AUDIODRIVER: "dummy" } });
     await sleep(3000);
     ps(`(New-Object -ComObject WScript.Shell).AppActivate('${name} Fenster')`);
@@ -308,21 +327,33 @@ try {
   await settings();
   await pick("Was aufnehmen", "auto");
   await main.click('.tab:text-is("Auto-Clips")');
-  const flip = (label) => main.click(`input[aria-label="${label}"]`);
-  for (const label of ["3 Kills in einer Runde", "Doppel-Kill", "Tor"]) await flip(label);
-  await until("Schalter an", 10, async () => (await state()).settings.auto.on.length === 3);
-  check("Spiele sind verbunden", fs.readFileSync(csConfig, "utf8").includes("127.0.0.1:47810") && rates() === "2,2", rates());
+  const switches = { "Counter-Strike 2": "3 Kills in einer Runde", "Dota 2": "Doppel-Kill", "KovaaK's": "Ganzes Szenario", "League of Legends": "Doppel-Kill",
+    "Marvel Rivals": "Vierfach-Kill", "Overwatch": "Doppel-Kill", "Rocket League": "Tor" };
+  // Die Schalter eines Spiels erscheinen erst, wenn es ausgeklappt ist.
+  const flip = async () => {
+    for (const [name, label] of Object.entries(switches)) {
+      const group = main.locator("details", { has: main.locator(`h2:text-is("${name}")`) });
+      if ((await group.getAttribute("open")) === null) await group.locator("summary").click();
+      await group.locator(`input[aria-label="${label}"]`).click();
+    }
+  };
+  check("Spiele sind eingeklappt", (await main.locator("details").count()) === 9 && (await main.locator(".switches").count()) === 0);
+  await flip();
+  await until("Schalter an", 10, async () => (await state()).settings.auto.on.length === 7);
+  await main.screenshot({ path: "bericht/auto-schalter.png" });
+  const connected = () => [csConfig, dotaConfig].filter((file) => fs.existsSync(file) && fs.readFileSync(file, "utf8").includes("127.0.0.1:47810")).length;
+  check("Spiele sind verbunden", connected() === 2 && rates() === "2,2", [connected(), rates()]);
 
   /** Spielt `name` und prüft den Clip, der dabei von selbst entsteht. */
-  const auto = (name, title, seconds, act) => record(name, title, seconds, act).catch((e) => check(`Auto-Clip in ${name}`, false, String(e))).finally(() => game.kill());
-  const record = async (name, title, seconds, act) => {
-    await play(name);
+  const auto = (name, title, seconds, act, input) => record(name, title, seconds, act, input).catch((e) => check(`Auto-Clip in ${name}`, false, String(e))).finally(() => game.kill());
+  const record = async (name, title, seconds, act, input) => {
+    await play(name, input);
     await buffered(14); // Der Clip beginnt zehn Sekunden vor dem Ereignis und soll nur das Spiel zeigen.
     const count = files().length;
-    const clip = await created(".mp4", act);
+    const clip = await created(".mp4", act, 80);
     await sleep(3000);
     const [info, still] = [probe(clip), stills(clip)];
-    const right = path.basename(clip).startsWith(title) && path.basename(path.dirname(clip)) === name;
+    const right = new RegExp(`^(${title}) `).test(path.basename(clip)) && path.basename(path.dirname(clip)) === name;
     check(`Auto-Clip in ${name}`, right && files().length === count + 1 && Math.abs(info.seconds - seconds) < 3 && info.audio === 4 && still.ms_zusammen < 1000 && !info.errors,
       { clip: path.basename(clip), ...info, ...still, erwartet: seconds });
     game.kill();
@@ -335,6 +366,32 @@ try {
     for (const [kills, pause] of [[0, 500], [1, 2000], [2, 2000], [3, 1000]]) { await send(kills); await sleep(pause); }
     await send(5, "live", "2"); // tot, schaut jetzt einem anderen zu
   });
+
+  await auto("dota 2 beta", "Doppel-Kill", 19, async () => {
+    const send = (kills) => fetch("http://127.0.0.1:47810", { method: "POST", body: JSON.stringify({
+      map: { game_state: "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" }, player: { steamid: "1", team_name: "dire", kills } }) });
+    for (const [kills, pause] of [[4, 1000], [5, 4000], [6, 0]]) { await send(kills); await sleep(pause); }
+  });
+
+  await auto("FPSAimTrainer", "VT Test 60s", 27, async () => {
+    check("KovaaK's hält mehr im Puffer", (await state()).buffer_seconds === 75, (await state()).buffer_seconds);
+    await sleep(12000);
+    const two = (n) => String(n).padStart(2, "0");
+    const [end, start] = [new Date(), new Date(Date.now() - 22000)];
+    const clock = (d, mark) => [d.getHours(), d.getMinutes(), d.getSeconds()].map(two).join(mark);
+    const stats = path.join(steam, "steamapps/common/FPSAimTrainer/FPSAimTrainer/stats");
+    fs.writeFileSync(path.join(stats, `VT Test 60s - Challenge - ${end.getFullYear()}.${two(end.getMonth() + 1)}.${two(end.getDate())}-${clock(end, ".")} Stats.csv`),
+      `Kill #,Timestamp\r\n\r\nScore:,823.5\r\nScenario:,VT Test 60s\r\nChallenge Start:,${clock(start, ":")}.000\r\n`);
+  });
+
+  // Hier meldet das Spiel nichts, die Kills stehen nur im Bild.
+  const nothing = async () => {};
+  // Den fünften Namen zeigt die Szene keine Sekunde lang, clipper sieht ihn also nicht immer.
+  await auto("Overwatch", "Vierfach-Kill|Fünffach-Kill", 20, nothing, await film("overwatch.mp4", "-filter_complex",
+    `${small},split=3[a][b][c];[a]${calm(40)}[vor];[b]setpts=1.2*PTS[kills];[c]${calm(30)}[nach];[vor][kills][nach]concat=n=3:v=1:a=0,fps=30`));
+  await auto("MarvelRivals", "Sechsfach-Kill", 23, nothing, await film("rivals.mp4", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "54x20", "-framerate", "1/2",
+    "-i", "assets/rivals.gray", "-filter_complex",
+    `${small},${calm(80)}[bild];[1:v]scale=56:21,format=yuv420p,setpts=PTS+40/TB[wort];[bild][wort]overlay=944:266:enable='between(t,40,50)'`));
 
   const pfx = path.resolve("test.pfx");
   ps(`$c = New-SelfSignedCertificate -DnsName localhost -CertStoreLocation Cert:/CurrentUser/My;
@@ -371,16 +428,16 @@ try {
   rocket.close();
 
   await main.click("#filters >> text=Auto-Clips");
-  check("Auto-Clips haben einen eigenen Bereich", (await main.locator(".clip").count()) === 3, await main.locator(".clip .name").allTextContents());
+  check("Auto-Clips haben einen eigenen Bereich", (await main.locator(".clip").count()) === 7, await main.locator(".clip .name").allTextContents());
   await main.screenshot({ path: "bericht/auto-clips.png" });
   await settings();
   await main.click('.tab:text-is("Auto-Clips")');
-  for (const label of ["3 Kills in einer Runde", "Doppel-Kill", "Tor"]) await flip(label);
+  await flip();
   await until("Schalter aus", 10, async () => (await state()).settings.auto.on.length === 0);
   await main.click('.tab:text-is("Aufnahme")');
   await pick("Was aufnehmen", "monitor:0");
   await buffered(3);
-  check("Spiele sind wieder wie vorher", !fs.existsSync(csConfig) && rates() === "0,0", rates());
+  check("Spiele sind wieder wie vorher", connected() === 0 && rates() === "0,0", [connected(), rates()]);
 
   // ---------- Letzten Clip für Discord kopieren ----------
   fs.utimesSync(hevc, new Date(), new Date());
@@ -470,15 +527,6 @@ try {
   check("Doppelte Taste wird abgelehnt", refused, { nach_ms: Date.now() - pressed, meldung: await main.textContent("#toast"),
     taste: await row("Aufnahme starten und beenden").locator(".key").textContent(), eingestellt: (await state()).settings.record_key });
   await main.click('.tab:text-is("Programm")');
-  await pick("Sprache", "en");
-  const english = await until("Englisch", 20, async () => (await main.textContent("#save").catch(() => "")) === "Save clip");
-  await settings();
-  await main.click('.tab:text-is("App")');
-  await main.screenshot({ path: "bericht/englisch.png" });
-  await pick("Language", "de");
-  await until("Deutsch", 20, async () => (await main.textContent("#save").catch(() => "")) === "Clip speichern");
-  check("Englisch und zurück", english);
-
   const update = await main.evaluate(() => window.__TAURI__.core.invoke("check_update").catch((e) => `Fehler: ${e}`));
   check("Updatesuche antwortet", update === null || typeof update === "string" || update.version, update);
 

@@ -1,4 +1,5 @@
 //! Auto-Clips: sammelt, was im Spiel passiert, und macht aus jedem Moment genau einen Clip.
+use std::borrow::Cow;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -28,12 +29,44 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Report {
     Event(Event),
+    /// Ein Clip mit festem Anfang und Ende. Er wird nie mit anderen zusammengelegt.
+    Scene(Moment),
     /// Die Runde ist vorbei oder der Spieler tot, es kommt nichts mehr dazu.
     Over(Instant),
 }
 
+/// Kills, die schnell genug aufeinander folgen, um zusammenzugehören.
+#[derive(Default)]
+pub struct Streak {
+    kills: u64,
+    first: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl Streak {
+    /// Wie viele es bis `at` sind, null, wenn der letzte zu lange her ist.
+    pub fn count(&mut self, at: Instant, gap: Duration) -> u64 {
+        if self.last.is_none_or(|last| at.saturating_duration_since(last) > gap) {
+            *self = Streak::default();
+        }
+        self.kills
+    }
+
+    /// Zählt einen Kill dazu. `keys` sind die Schalter für einen, zwei und mehr.
+    pub fn kill(&mut self, at: Instant, gap: Duration, keys: &[&'static str], title: fn(u64) -> &'static str) -> Report {
+        self.kills = self.count(at, gap) + 1;
+        self.last = Some(at);
+        let since = *self.first.get_or_insert(at);
+        let n = self.kills.min(keys.len() as u64);
+        Report::Event(Event { key: keys[n as usize - 1], title: title(n), rank: 10 + n as u8, since, at, wait: gap })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Moment {
-    pub title: &'static str,
+    pub title: Cow<'static, str>,
+    /// Gespeichert wird manchmal erst, wenn das Spiel schon zu ist.
+    pub game: Option<String>,
     rank: u8,
     from: Instant,
     last: Instant,
@@ -41,9 +74,14 @@ pub struct Moment {
 }
 
 impl Moment {
+    pub fn scene(game: &str, title: String, from: Instant, end: Instant) -> Self {
+        Moment { title: title.into(), game: Some(game.into()), rank: 0, from, last: end.checked_sub(AFTER).unwrap_or(end), close: end }
+    }
+
     fn new(event: Event) -> Self {
         Moment {
-            title: event.title,
+            title: event.title.into(),
+            game: None,
             rank: event.rank,
             from: event.since.checked_sub(BEFORE).unwrap_or(event.since),
             last: event.at,
@@ -54,7 +92,8 @@ impl Moment {
     fn extend(&mut self, event: Event, wanted: bool) {
         let new = Moment::new(event);
         // Ein kurzes Ereignis wie die Bombe beendet nicht das Warten auf den nächsten Kill.
-        (self.last, self.close) = (new.last, self.close.max(new.close));
+        // Und was im Bild erkannt wurde, kommt ein paar Sekunden später an als anderes.
+        (self.last, self.close) = (self.last.max(new.last), self.close.max(new.close));
         if wanted {
             self.from = self.from.min(new.from);
             if new.rank >= self.rank {
@@ -80,6 +119,7 @@ fn add(open: &mut Option<Moment>, report: Report, wanted: bool, keep: Duration) 
             }
             None
         }
+        Report::Scene(scene) => Some(scene),
         Report::Event(mut event) => {
             // Der Beginn der Szene fällt schon aus dem Puffer, dann zählt nur noch das Ereignis selbst.
             if event.since + keep < event.at + BEFORE + AFTER + LATE {
@@ -117,13 +157,16 @@ pub fn watch(reports: Receiver<Report>, recorder: &Recorder, save: impl Fn(Momen
                 let wanted = match &report {
                     // Laut werden kann es auch ohne Spiel.
                     Report::Event(e) => settings.auto.on.contains(e.key) && (!e.key.starts_with(LOUD) || recorder.game().is_some()),
-                    Report::Over(_) => true,
+                    Report::Scene(_) | Report::Over(_) => true,
                 };
                 add(&mut open, report, wanted, keep)
             }
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        if let Some(moment) = &mut open && moment.game.is_none() {
+            moment.game = recorder.game();
+        }
         for moment in done.into_iter().chain(due(&mut open, Instant::now(), keep)) {
             save(moment);
         }
@@ -212,7 +255,7 @@ mod tests {
     struct Stage {
         zero: Instant,
         open: Option<Moment>,
-        clips: Vec<(&'static str, u64, u64)>,
+        clips: Vec<(Cow<'static, str>, u64, u64)>,
     }
 
     impl Stage {
@@ -259,7 +302,7 @@ mod tests {
         s.kill(122, 100, 4, true);
         s.report(135, Report::Over(s.at(135)), true);
         s.wait(200);
-        assert_eq!(s.clips, [("vier", 90, 127)]);
+        assert_eq!(s.clips, [("vier".into(), 90, 127)]);
 
         // Der vierte zählt nicht, gehört aber noch ins Bild.
         let mut s = Stage::new();
@@ -267,7 +310,7 @@ mod tests {
         s.kill(110, 100, 4, false);
         s.report(111, Report::Over(s.at(111)), true);
         s.wait(200);
-        assert_eq!(s.clips, [("drei", 90, 115)]);
+        assert_eq!(s.clips, [("drei".into(), 90, 115)]);
 
         // Die Bombe dazwischen macht aus einer Runde keine zwei Clips.
         let mut s = Stage::new();
@@ -277,7 +320,19 @@ mod tests {
         s.kill(118, 100, 3, true);
         s.report(130, Report::Over(s.at(130)), true);
         s.wait(200);
-        assert_eq!(s.clips, [("drei", 90, 123)]);
+        assert_eq!(s.clips, [("drei".into(), 90, 123)]);
+    }
+
+    #[test]
+    fn a_late_report_does_not_shorten_the_clip() {
+        let mut s = Stage::new();
+        s.kill(123, 123, 1, true);
+        s.wait(124);
+        let late = Event { key: "", title: "zwei", rank: 2, since: s.at(120), at: s.at(120), wait: AFTER };
+        s.report(125, Report::Event(late), true);
+        s.report(125, Report::Over(s.at(125)), true);
+        s.wait(200);
+        assert_eq!(s.clips, [("zwei".into(), 110, 128)]);
     }
 
     #[test]
@@ -286,14 +341,14 @@ mod tests {
         let mut s = Stage::new();
         s.kill(103, 100, 2, true);
         s.wait(300);
-        assert_eq!(s.clips, [("zwei", 90, 108)]);
+        assert_eq!(s.clips, [("zwei".into(), 90, 108)]);
 
         let mut s = Stage::new();
         s.kill(103, 100, 2, true);
         s.kill(155, 100, 3, true);
         s.kill(160, 100, 4, true);
         s.wait(300);
-        assert_eq!(s.clips, [("zwei", 90, 108), ("vier", 145, 165)]);
+        assert_eq!(s.clips, [("zwei".into(), 90, 108), ("vier".into(), 145, 165)]);
     }
 
     #[test]

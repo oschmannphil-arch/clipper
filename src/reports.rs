@@ -7,18 +7,27 @@ use std::process::Stdio;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use chrono::{Local, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use crate::capture::{command, log};
-use crate::moments::{AFTER, Event, LATE, Report};
+use crate::moments::{AFTER, Event, LATE, Moment, Report, Streak};
 use crate::recorder::Recorder;
+use crate::settings::KOVAAKS;
+use crate::sight::{self, Game};
 use crate::text::{say, t};
 
 const COUNTER_STRIKE: &str = "cs.";
+const DOTA: &str = "dota.";
+const KOVAAK: &str = "kovaak.";
 const LEAGUE: &str = "lol.";
 const ROCKET_LEAGUE: &str = "rl.";
+const OVERWATCH: &str = "ow.";
+const VALORANT: &str = "val.";
+const RIVALS: &str = "mr.";
 
-const COUNTER_STRIKE_PORT: u16 = 47810;
+/// Hier melden sich die Spiele von Valve.
+const VALVE_PORT: u16 = 47810;
 const LEAGUE_PORT: u16 = 2999;
 const ROCKET_LEAGUE_PORT: u16 = 49123;
 
@@ -36,7 +45,12 @@ pub fn watch(recorder: &Recorder, reports: &Sender<Report>) {
                     return;
                 }
                 let result = match prefix {
-                    COUNTER_STRIKE => counter_strike(COUNTER_STRIKE_PORT, reports, &playing),
+                    COUNTER_STRIKE => valve(VALVE_PORT, reports, &playing, Round::read),
+                    DOTA => valve(VALVE_PORT, reports, &playing, Dota::read),
+                    OVERWATCH => sight::watch(Game::Overwatch, recorder, reports, &playing),
+                    VALORANT => sight::watch(Game::Valorant, recorder, reports, &playing),
+                    RIVALS => sight::watch(Game::Rivals, recorder, reports, &playing),
+                    KOVAAK => kovaak(reports, &playing),
                     LEAGUE => league(LEAGUE_PORT, reports, &playing),
                     _ => rocket_league(chosen_port(&rocket_league_files()), reports, &playing),
                 };
@@ -50,8 +64,14 @@ pub fn watch(recorder: &Recorder, reports: &Sender<Report>) {
             };
             match game.to_lowercase().replace([' ', '-'], "").as_str() {
                 "counterstrikeglobaloffensive" | "counterstrike2" | "cs2" => listen(COUNTER_STRIKE),
+                "fpsaimtrainer" => listen(KOVAAK),
                 "leagueoflegends" => listen(LEAGUE),
                 "rocketleague" => listen(ROCKET_LEAGUE),
+                "dota2beta" | "dota2" => listen(DOTA),
+                "overwatch" | "overwatch2" => listen(OVERWATCH),
+                "valorant" | "valorantwin64shipping" => listen(VALORANT),
+                // Epic hängt an den Ordner noch ein paar Zeichen an.
+                name if name.starts_with("marvelrivals") || name == "marvelwin64shipping" => listen(RIVALS),
                 _ => {}
             }
         }
@@ -69,13 +89,14 @@ fn dial(port: u16) -> std::io::Result<TcpStream> {
     TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(1))
 }
 
-fn kills(n: u64) -> &'static str {
+pub fn kills(n: u64) -> &'static str {
     match n {
         1 => "Kill",
         2 => t("Doppel-Kill", "Double kill"),
         3 => t("Dreifach-Kill", "Triple kill"),
         4 => t("Vierfach-Kill", "Quadra kill"),
-        _ => t("Fünffach-Kill", "Penta kill"),
+        5 => t("Fünffach-Kill", "Penta kill"),
+        _ => t("Sechsfach-Kill", "Hexa kill"),
     }
 }
 
@@ -137,7 +158,7 @@ impl Round {
             for n in self.kills + 1..=kills_now {
                 let first = *self.first_kill.get_or_insert(now);
                 let key = ["cs.1", "cs.2", "cs.3", "cs.4", "cs.5"][n.min(5) as usize - 1];
-                push(key, kills(n), 10 + n.min(5) as u8, first, wait);
+                push(key, kills(n.min(5)), 10 + n.min(5) as u8, first, wait);
             }
             if headshots > self.headshots {
                 push("cs.headshot", t("Kopfschuss", "Headshot"), 6, now, wait);
@@ -183,21 +204,55 @@ fn posted(stream: TcpStream) -> Option<Value> {
     serde_json::from_slice(&body).ok()
 }
 
-fn counter_strike(port: u16, reports: &Sender<Report>, playing: &dyn Fn() -> bool) -> std::io::Result<()> {
+/// Valves Spiele schicken ihren Stand, sobald sich etwas ändert. `read` macht daraus Ereignisse.
+fn valve<T: Default>(port: u16, reports: &Sender<Report>, playing: &dyn Fn() -> bool, read: fn(&mut T, &Value, Instant) -> Vec<Report>) -> std::io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     listener.set_nonblocking(true)?;
-    let mut round = Round::default();
+    let mut game = T::default();
     while playing() {
         match listener.accept() {
             Ok((stream, _)) => {
                 if let Some(state) = posted(stream) {
-                    round.read(&state, Instant::now()).into_iter().for_each(|r| drop(reports.send(r)));
+                    read(&mut game, &state, Instant::now()).into_iter().for_each(|r| drop(reports.send(r)));
                 }
             }
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
     Ok(())
+}
+
+// ---------- Dota 2 ----------
+
+#[derive(Default)]
+struct Dota {
+    /// Unbekannt, bis das Spiel zum ersten Mal den eigenen Stand schickt.
+    kills: Option<u64>,
+    streak: Streak,
+    won: Option<bool>,
+}
+
+impl Dota {
+    fn read(&mut self, state: &Value, now: Instant) -> Vec<Report> {
+        const KEYS: [&str; 5] = ["dota.1", "dota.2", "dota.3", "dota.4", "dota.5"];
+        let titles = |n| match n {
+            4 => "Ultra-Kill",
+            5 => "Rampage",
+            n => kills(n),
+        };
+        let player = &state["player"];
+        // Beim Zuschauen stehen hier alle Spieler statt des eigenen.
+        let Some(total) = number(&player["kills"]) else { return Vec::new() };
+        let before = self.kills.replace(total).unwrap_or(total);
+        let gap = Duration::from_secs(18); // so rechnet Dota selbst
+        let mut out: Vec<Report> = (before..total).map(|_| self.streak.kill(now, gap, &KEYS, titles)).collect();
+        let over = state["map"]["game_state"] == "DOTA_GAMERULES_STATE_POST_GAME";
+        let won = over && player["team_name"].is_string() && player["team_name"] == state["map"]["win_team"];
+        if self.won.replace(won) == Some(false) && won {
+            out.push(Report::Event(Event { key: "dota.win", title: t("Sieg", "Victory"), rank: 2, since: now, at: now, wait: AFTER }));
+        }
+        out
+    }
 }
 
 // ---------- League of Legends ----------
@@ -267,6 +322,74 @@ fn league(port: u16, reports: &Sender<Report>, playing: &dyn Fn() -> bool) -> st
     child.wait().map(drop)
 }
 
+// ---------- KovaaK's ----------
+
+/// So viel zeigt der Clip vor dem Start und nach dem Ende eines Szenarios.
+const RUN_BEFORE: Duration = Duration::from_secs(2);
+const RUN_AFTER: Duration = Duration::from_secs(3);
+
+/// Nach jedem Szenario legt das Spiel eine Datei an: `<Szenario> - Challenge - 2026.12.31-17.37.42 Stats.csv`.
+/// Die Zeit im Namen ist das Ende.
+fn run_end(name: &str) -> Option<NaiveDateTime> {
+    let name = name.strip_suffix(" Stats.csv")?;
+    NaiveDateTime::parse_from_str(name.get(name.len().checked_sub(19)?..)?, "%Y.%m.%d-%H.%M.%S").ok()
+}
+
+/// Name, Dauer und Punkte, `None`, solange das Spiel noch schreibt.
+fn run(csv: &str, end: NaiveDateTime) -> Option<(String, Duration, f64)> {
+    let field = |key: &str| csv.lines().filter_map(|line| line.split_once(',')).find(|(k, _)| k.trim_end_matches(':') == key).map(|(_, v)| v.trim());
+    let start = NaiveTime::parse_from_str(field("Challenge Start")?, "%H:%M:%S%.f").ok()?;
+    // Ein Szenario kann über Mitternacht gehen.
+    let seconds = (end.time() - start).num_seconds().rem_euclid(24 * 3600);
+    Some((field("Scenario")?.to_string(), Duration::from_secs(seconds as u64), field("Score")?.parse().ok()?))
+}
+
+fn kovaak(reports: &Sender<Report>, playing: &dyn Fn() -> bool) -> std::io::Result<()> {
+    let folder = steam_libraries().into_iter().map(|c| c.join(KOVAAKS).join("FPSAimTrainer/stats")).find(|f| f.is_dir());
+    // Den Ordner gibt es erst nach dem ersten Szenario.
+    folder.map_or(Ok(()), |folder| kovaak_in(&folder, reports, playing))
+}
+
+fn kovaak_in(folder: &Path, reports: &Sender<Report>, playing: &dyn Fn() -> bool) -> std::io::Result<()> {
+    let mut last = Local::now().naive_local();
+    let mut seen = None;
+    while playing() {
+        // Hier liegen oft Tausende Dateien. Der Ordner ändert sich nur, wenn eine dazukommt.
+        let changed = std::fs::metadata(folder)?.modified()?;
+        if seen != Some(changed) {
+            let names = std::fs::read_dir(folder)?.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+            let mut new: Vec<_> = names.filter_map(|name| Some((run_end(&name)?, name))).filter(|(end, _)| *end > last).collect();
+            new.sort();
+            seen = Some(changed);
+            for (end, name) in new {
+                let ago = (Local::now().naive_local() - end).to_std().unwrap_or_default();
+                let csv = std::fs::read(folder.join(&name)).unwrap_or_default();
+                let Some((title, length, score)) = run(&String::from_utf8_lossy(&csv), end) else {
+                    if ago < Duration::from_secs(10) {
+                        seen = None; // gleich noch einmal
+                        break;
+                    }
+                    log(&format!("KovaaK's: {name} nicht lesbar"));
+                    last = end;
+                    continue;
+                };
+                last = end;
+                // Gleich wieder abgebrochen
+                if score <= 0.0 || length < Duration::from_secs(5) {
+                    continue;
+                }
+                let now = Instant::now();
+                let end = now.checked_sub(ago).unwrap_or(now) + RUN_AFTER;
+                std::thread::sleep(end.saturating_duration_since(now));
+                let from = end.checked_sub(RUN_BEFORE + length + RUN_AFTER).unwrap_or(end);
+                let _ = reports.send(Report::Scene(Moment::scene(KOVAAKS, title, from, end)));
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
 // ---------- Rocket League ----------
 
 #[derive(Default)]
@@ -326,25 +449,22 @@ fn rocket_league(port: u16, reports: &Sender<Report>, playing: &dyn Fn() -> bool
 
 // ---------- Schnittstellen einschalten ----------
 
-const CS_FILE: &str = "gamestate_integration_clipper.cfg";
+const VALVE_FILE: &str = "gamestate_integration_clipper.cfg";
 
-fn cs_config() -> String {
+/// `data` ist, was das Spiel schicken soll.
+fn valve_config(data: &[&str]) -> String {
+    let data: String = data.iter().map(|d| format!("        \"{d}\" \"1\"\n")).collect();
     format!(
         r#""clipper"
 {{
-    "uri" "http://127.0.0.1:{COUNTER_STRIKE_PORT}"
+    "uri" "http://127.0.0.1:{VALVE_PORT}"
     "timeout" "2.0"
     "buffer" "0.1"
     "throttle" "0.1"
     "heartbeat" "30.0"
     "data"
     {{
-        "provider" "1"
-        "round" "1"
-        "player_id" "1"
-        "player_state" "1"
-        "player_match_stats" "1"
-    }}
+{data}    }}
 }}
 "#
     )
@@ -410,10 +530,11 @@ fn steam_libraries() -> BTreeSet<PathBuf> {
     steam.into_iter().chain(library_paths(&vdf)).map(|l| l.join("steamapps").join("common")).collect()
 }
 
-/// Wo Counter-Strike 2 nach Einstellungen sucht, soweit installiert.
-fn counter_strike_folders() -> Vec<PathBuf> {
-    let folders = steam_libraries().into_iter().map(|c| c.join("Counter-Strike Global Offensive/game/csgo/cfg"));
-    folders.filter(|p| p.is_dir()).collect()
+/// Wo Valves Spiele nach Einstellungen suchen, soweit installiert.
+fn valve_folders() -> Vec<(&'static str, PathBuf)> {
+    let games = [(COUNTER_STRIKE, "Counter-Strike Global Offensive/game/csgo/cfg"), (DOTA, "dota 2 beta/game/dota/cfg")];
+    let folders = steam_libraries().into_iter().flat_map(|c| games.map(|(key, cfg)| (key, c.join(cfg))));
+    folders.filter(|(_, cfg)| cfg.is_dir()).collect()
 }
 
 /// Die Einstellungen von Rocket League, soweit vorhanden. Gelesen wird beim Start die Datei des Nutzers, die das
@@ -430,29 +551,35 @@ fn rocket_league_files() -> Vec<PathBuf> {
     files.filter(|p| p.is_file()).collect()
 }
 
-/// Welche der Spiele, die eine Einstellung brauchen, installiert sind.
+/// Welche der Spiele, die etwas in ihrem Ordner ablegen, installiert sind.
 pub fn installed() -> Vec<&'static str> {
-    let found = [(COUNTER_STRIKE, counter_strike_folders()), (ROCKET_LEAGUE, rocket_league_files())];
-    found.into_iter().filter(|(_, p)| !p.is_empty()).map(|(key, _)| key).collect()
+    let rocket_league = (!rocket_league_files().is_empty()).then_some(ROCKET_LEAGUE);
+    let kovaak = steam_libraries().iter().any(|c| c.join(KOVAAKS).is_dir()).then_some(KOVAAK);
+    valve_folders().into_iter().map(|(key, _)| key).chain(rocket_league).chain(kovaak).collect()
 }
 
 /// Bringt die Spiele dazu, etwas zu melden, oder nimmt das wieder zurück. Fehler gibt es nur beim Einschalten.
 pub fn connect(on: &BTreeSet<String>) -> Result<(), String> {
-    connect_in(&counter_strike_folders(), &rocket_league_files(), on)
+    connect_in(&valve_folders(), &rocket_league_files(), on)
 }
 
-fn connect_in(cs: &[PathBuf], rl: &[PathBuf], on: &BTreeSet<String>) -> Result<(), String> {
+fn connect_in(valve: &[(&str, PathBuf)], rl: &[PathBuf], on: &BTreeSet<String>) -> Result<(), String> {
     let failed = |path: &Path, e: std::io::Error| {
         say!("Das Spiel lässt sich nicht verbinden. {}: {e}", "Couldn't connect the game. {}: {e}", path.display())
     };
-    for folder in cs {
-        let file = folder.join(CS_FILE);
-        if !any(on, COUNTER_STRIKE) {
+    for (key, cfg) in valve {
+        // Dota 2 sieht nur in einem Unterordner nach, den es nicht selbst anlegt.
+        let (folder, data): (_, &[&str]) = match *key {
+            DOTA => (cfg.join("gamestate_integration"), &["map", "player"]),
+            _ => (cfg.clone(), &["provider", "round", "player_id", "player_state", "player_match_stats"]),
+        };
+        let (file, config) = (folder.join(VALVE_FILE), valve_config(data));
+        if !any(on, key) {
             if let Err(e) = std::fs::remove_file(&file) && e.kind() != ErrorKind::NotFound {
                 log(&failed(&file, e));
             }
-        } else if std::fs::read_to_string(&file).ok() != Some(cs_config()) {
-            std::fs::write(&file, cs_config()).map_err(|e| failed(&file, e))?;
+        } else if std::fs::read_to_string(&file).ok().as_ref() != Some(&config) {
+            std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&file, config)).map_err(|e| failed(&file, e))?;
         }
     }
     // Die Vorlage liegt bei Epic oft in einem Ordner, den nur Administratoren ändern dürfen. Eine der Dateien reicht.
@@ -479,7 +606,7 @@ mod tests {
     use serde_json::json;
 
     fn keys(reports: Vec<Report>) -> Vec<&'static str> {
-        reports.iter().map(|r| match r { Report::Event(e) => e.key, Report::Over(_) => "over" }).collect()
+        reports.iter().map(|r| match r { Report::Event(e) => e.key, _ => "over" }).collect()
     }
 
     #[test]
@@ -509,6 +636,27 @@ mod tests {
     }
 
     #[test]
+    fn dota_counts_kills_and_wins() {
+        let start = Instant::now();
+        let mut game = Dota::default();
+        let mut at = |seconds, state: Value| game.read(&state, start + Duration::from_secs(seconds));
+        let state = |kills: u32, phase: &str| json!({"map": {"game_state": phase, "win_team": "dire"}, "player": {"steamid": "1", "team_name": "dire", "kills": kills}});
+        let play = "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS";
+        assert_eq!(keys(at(0, state(7, play))), [""; 0]);
+        assert_eq!(keys(at(1, state(8, play))), ["dota.1"]);
+        let reports = at(18, state(10, play));
+        assert!(matches!(&reports[1], Report::Event(e) if e.since == start + Duration::from_secs(1) && e.title == "Dreifach-Kill"));
+        assert_eq!(keys(reports), ["dota.2", "dota.3"]);
+        assert_eq!(keys(at(40, state(11, play))), ["dota.1"]);
+        assert_eq!(keys(at(41, json!({"player": {"team2": {"player0": {"kills": 3}}}}))), [""; 0]);
+        assert_eq!(keys(at(60, state(11, "DOTA_GAMERULES_STATE_POST_GAME"))), ["dota.win"]);
+        assert_eq!(keys(at(61, state(11, "DOTA_GAMERULES_STATE_POST_GAME"))), [""; 0]);
+        assert_eq!(keys(at(90, state(0, play))), [""; 0]);
+        // Nach dem Umschalten zurück im Endbildschirm: Der Sieg ist schon gemeldet.
+        assert_eq!(keys(Dota::default().read(&state(11, "DOTA_GAMERULES_STATE_POST_GAME"), start)), [""; 0]);
+    }
+
+    #[test]
     fn league_reports_new_own_events() {
         let mut game = Match { me: "Ich".into(), seen: None, kills: Vec::new() };
         let now = Instant::now();
@@ -527,6 +675,43 @@ mod tests {
         game.me = "Freund".into();
         events.push(event(8, "BaronKill", "Gegner"));
         assert_eq!(keys(game.read(&json!({"Events": events}), now)), ["lol.epic"]);
+    }
+
+    #[test]
+    fn kovaaks_run_becomes_a_clip_from_start_to_end() {
+        let end = run_end("VT Pasu - 60s - Challenge - 2026.12.31-00.00.42 Stats.csv").unwrap();
+        assert_eq!(run_end("Notizen Stats.csv"), None);
+        let csv = "Kill #,Timestamp\n1,23:59:50.1\n\nScore:,823.5\nScenario:,VT Pasu, 60s\nChallenge Start:,23:59:42.250\n";
+        assert_eq!(run(csv, end), Some(("VT Pasu, 60s".into(), Duration::from_secs(60), 823.5)));
+        assert_eq!(run("Score:,823.5\nScenario:,VT Pasu\n", end), None);
+
+        let dir = std::env::temp_dir().join(format!("clipper-kovaak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |ago: i64, length: i64, score: &str| {
+            let end = Local::now().naive_local() - chrono::TimeDelta::seconds(ago);
+            let start = end - chrono::TimeDelta::seconds(length);
+            let name = format!("Szenario {score} - Challenge - {} Stats.csv", end.format("%Y.%m.%d-%H.%M.%S"));
+            std::fs::write(dir.join(name), format!("Score:,{score}\nScenario:,Szenario {score}\nChallenge Start:,{}\n", start.format("%H:%M:%S%.3f"))).unwrap();
+        };
+        write(100, 60, "1");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ticks = std::cell::Cell::new(0);
+        let started = Instant::now();
+        kovaak_in(&dir, &tx, &|| {
+            ticks.set(ticks.get() + 1);
+            // Nach dem ersten Blick endet ein ganzes, danach ein gleich wieder abgebrochenes Szenario.
+            match ticks.get() {
+                3 => write(0, 60, "2"),
+                4 => write(0, 2, "3"),
+                _ => {}
+            }
+            ticks.get() < 6
+        }).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let [Report::Scene(scene)] = &rx.try_iter().collect::<Vec<_>>()[..] else { panic!("nicht genau ein Clip") };
+        let (length, ago) = scene.span(Instant::now());
+        assert_eq!(scene.title, "Szenario 2");
+        assert!(length.as_secs().abs_diff(65) <= 1 && ago < started.elapsed(), "{length:?} {ago:?}");
     }
 
     #[test]
@@ -567,24 +752,28 @@ mod tests {
     #[test]
     fn switches_the_interfaces_on_and_back() {
         let dir = std::env::temp_dir().join(format!("clipper-spiele-{}", std::process::id()));
-        let (cs, rl) = (dir.join("cfg"), dir.join("Config"));
+        let (cs, dota, rl) = (dir.join("cfg"), dir.join("dota"), dir.join("Config"));
         std::fs::create_dir_all(&cs).unwrap();
+        let valve = [(COUNTER_STRIKE, cs.clone()), (DOTA, dota.clone())];
+        let dota = dota.join("gamestate_integration").join(VALVE_FILE);
         std::fs::create_dir_all(&rl).unwrap();
         let files = ["TAStatsAPI.ini", "DefaultStatsAPI.ini"].map(|name| rl.join(name));
         let [user, ini] = &files;
         let before = "[TAGame.MatchStatsExporter_TA]\r\nPort=49200\r\nPacketSendRate=0\r\n";
         files.iter().for_each(|file| std::fs::write(file, before).unwrap());
         assert_eq!(chosen_port(&files), 49200);
-        let connect = |keys: &[&str]| connect_in(std::slice::from_ref(&cs), &files, &keys.iter().map(|k| k.to_string()).collect()).unwrap();
+        let connect = |keys: &[&str]| connect_in(&valve, &files, &keys.iter().map(|k| k.to_string()).collect()).unwrap();
         connect(&["cs.3", "rl.goal"]);
-        connect(&["cs.3", "rl.goal"]);
-        assert!(std::fs::read_to_string(cs.join(CS_FILE)).unwrap().contains("http://127.0.0.1:47810"));
+        assert!(!dota.exists());
+        connect(&["cs.3", "rl.goal", "dota.5"]);
+        assert!(std::fs::read_to_string(cs.join(VALVE_FILE)).unwrap().contains("http://127.0.0.1:47810"));
+        assert!(std::fs::read_to_string(&dota).unwrap().contains("    {\n        \"map\" \"1\"\n        \"player\" \"1\"\n    }"));
         let after = before.replace("PacketSendRate=0", "; clipper\r\nPacketSendRate=2");
         files.iter().for_each(|file| assert_eq!(std::fs::read_to_string(file).unwrap(), after));
         // Das Spiel hat seine Datei aus der Vorlage neu angelegt.
         std::fs::write(user, before.replace("Rate=0", "Rate=2.000000")).unwrap();
         connect(&["any.mic"]);
-        assert!(!cs.join(CS_FILE).exists());
+        assert!(!cs.join(VALVE_FILE).exists() && !dota.exists());
         [user, ini].iter().for_each(|file| assert_eq!(std::fs::read_to_string(file).unwrap(), before));
         // Hat ein anderes Programm sie eingeschaltet, bleibt sie an.
         assert_eq!(stats_config("PacketSendRate=60", true, false), None);

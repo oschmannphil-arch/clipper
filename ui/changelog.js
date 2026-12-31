@@ -1,5 +1,20 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.3.0", changes: [
+    "Auto-Clips für fünf weitere Spiele: Overwatch, Marvel Rivals, VALORANT, Dota 2 und KovaaK's.",
+    "In Overwatch, Marvel Rivals und VALORANT erkennt clipper deine Kills im aufgenommenen Bild. Das Spiel selbst fasst es nicht an.",
+    "Dota 2 meldet Kills bis zur Rampage und gewonnene Partien, dafür braucht es eine Startoption in Steam.",
+    "In KovaaK's wird jedes Szenario von Anfang bis Ende ein Clip.",
+    "clipper startet auf Englisch, wenn du es neu installierst. Umstellen lässt es sich unter „Programm“ oder „App“.",
+    "In den Einstellungen klappst du jedes Spiel einzeln auf und siehst schon vorher, wie viele Schalter an sind.",
+  ], en: [
+    "Auto clips for five more games: Overwatch, Marvel Rivals, VALORANT, Dota 2 and KovaaK's.",
+    "In Overwatch, Marvel Rivals and VALORANT clipper spots your kills in the recorded picture. It doesn't touch the game itself.",
+    "Dota 2 reports kills up to a rampage and won matches, which needs a launch option in Steam.",
+    "In KovaaK's every scenario becomes a clip from start to end.",
+    "New installs start in English. You can switch to German in the settings under “App”.",
+    "In the settings you unfold each game on its own and can already see how many switches are on.",
+  ] },
   { version: "1.2.0", changes: [
     "Auto-Clips: clipper speichert von allein, wenn etwas passiert. Was zählt, schaltest du einzeln ein, ab Werk ist alles aus.",
     "Counter-Strike 2 meldet Mehrfach-Kills, Kopfschüsse, MVP und Bombe, League of Legends Kills, Ace, Drache und Baron, Rocket League Tore, Paraden und mehr.",

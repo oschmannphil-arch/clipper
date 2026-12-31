@@ -35,6 +35,12 @@ und beenden kannst du es dann über das Symbol im Infobereich.
   Schnittstellen. clipper liest nie den Speicher eines Spiels. Für Counter-Strike 2 legt es eine Datei
   `gamestate_integration_clipper.cfg` im Spielordner an, für Rocket League setzt es `PacketSendRate` in
   `TAStatsAPI.ini` (Dokumente) und `DefaultStatsAPI.ini` (Spielordner). Schaltest du alles für das Spiel aus, nimmt es beides zurück.
+- Dota 2 meldet sich genauso wie Counter-Strike 2, aber nur mit der Startoption `-gamestateintegration` in Steam.
+- KovaaK's legt nach jedem Szenario eine Datei mit Start und Ende an. Daraus wird ein Clip vom ganzen Szenario, soweit es in den
+  Puffer passt. Dafür hält er in KovaaK's mindestens 75 Sekunden.
+- Overwatch, Marvel Rivals und VALORANT melden nichts. Dort sieht sich clipper aus dem Puffer ein Bild pro Sekunde an und
+  erkennt deine Kills daran, was das Spiel einblendet. In Marvel Rivals klappt das nur, wenn dort DOUBLE!, TRIPLE! und so weiter
+  steht. Zeigt das Spiel nach deinem Tod die Sicht des Gegners, kann auch mal ein fremder Kill einen Clip auslösen.
 - Beim ersten Öffnen misst clipper ein paar Sekunden, was der PC schafft, und schlägt passende Werte vor. Neben
   einem Spiel misst es nie.
 - HEVC macht Puffer und Clips kleiner, braucht aber eine passende Grafikkarte, und nicht jedes Programm spielt es ab.
@@ -74,6 +80,8 @@ Linux dient nur zum Entwickeln (X11, PulseAudio, `x11-utils`, `libwebkit2gtk-4.1
 - `tests/e2e.mjs`: bedient die installierte App auf einem Windows-Rechner
 
 ## Lizenzen
+
+Vergleichsbilder für Marvel Rivals: aus RivalsVidMaker (MIT, siehe `assets/rivals.txt`).
 
 Schrift: Bricolage Grotesque (SIL Open Font License, siehe `ui/font-LICENSE.txt`). Der Installer enthält
 [ffmpeg](https://ffmpeg.org) in der Fassung von [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) unter der

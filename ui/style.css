@@ -207,8 +207,16 @@ dialog footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row input[type="number"] { width: 72px; }
 .row output { width: 52px; text-align: right; font-variant-numeric: tabular-nums; color: var(--soft); }
 .lead { margin: 14px 0 0; color: var(--soft); }
-.group { padding: 20px 0 14px; border-bottom: 1px solid #2e2a42; }
-.group h2 { margin: 0; }
+.group { border-bottom: 1px solid #2e2a42; }
+.group[open] { padding-bottom: 14px; }
+.group summary { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; list-style: none; }
+.group summary::before { content: ""; width: 7px; height: 7px; margin: 0 5px 0 3px; border: solid var(--soft); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .12s; }
+.group[open] summary::before { transform: rotate(45deg); }
+.group summary:hover::before { border-color: var(--text); }
+.group summary:focus-visible { outline: 2px solid var(--gold); border-radius: 7px; }
+.group summary h2 { flex: 1; margin: 0; font-size: 16px; }
+.group summary span { color: var(--soft); }
+.group summary .some { color: var(--gold); }
 .switches { display: grid; grid-template-columns: 1fr 1fr; column-gap: 48px; margin-top: 8px; }
 .switches .row { min-height: 40px; padding: 4px 0; border: 0; }
 .choices { display: flex; gap: 3px; padding: 3px; border-radius: 9px; background: var(--raised); }

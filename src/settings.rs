@@ -47,9 +47,13 @@ pub enum Codec {
 #[serde(rename_all = "camelCase")]
 pub enum Language {
     #[default]
-    De,
     En,
+    De,
 }
+
+/// Der Ordner von KovaaK's in Steam und der Schalter für ganze Szenarien.
+pub const KOVAAKS: &str = "FPSAimTrainer";
+pub const KOVAAKS_RUN: &str = "kovaak.run";
 
 /// Abweichende Werte für ein einzelnes Spiel.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,7 +193,7 @@ impl Default for Settings {
             autostart: false,
             auto_update: true,
             tuned: false,
-            language: Language::De,
+            language: Language::En,
         }
     }
 }
@@ -235,6 +239,10 @@ impl Settings {
             if settings.buffer != 0 {
                 settings.buffer = settings.buffer.max(profile.seconds);
             }
+        }
+        // Die meisten Szenarien dauern 60 Sekunden, dazu etwas Luft davor und danach.
+        if game == Some(KOVAAKS) && self.auto.on.contains(KOVAAKS_RUN) {
+            settings.buffer = settings.buffer_seconds().max(75);
         }
         settings
     }

@@ -10,7 +10,7 @@
       "redist/ffmpeg-LICENSE.txt": "ffmpeg-LICENSE.txt"
     },
     "windows": {
-      "nsis": { "installMode": "currentUser", "languages": ["German"], "installerIcon": "icons/icon.ico", "installerHooks": "installer.nsh" }
+      "nsis": { "installMode": "currentUser", "languages": ["English", "German"], "installerIcon": "icons/icon.ico", "installerHooks": "installer.nsh" }
     }
   }
 }

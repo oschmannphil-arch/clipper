@@ -191,29 +191,57 @@ function gameRows(s) {
   return rows;
 }
 
-/** Auslöser für Auto-Clips. Die Schlüssel kennt auch src/reports.rs und src/moments.rs. */
+/** Ausgeklappte Spiele, sie bleiben es auch, wenn alles neu gezeichnet wird. */
+const unfolded = new Set();
+
+/** Auslöser für Auto-Clips. Die Schlüssel kennen auch src/reports.rs, src/sight.rs und src/moments.rs. */
 function autoRows(s) {
   const { on, days } = s.auto;
   const set = (key, yes) => change((now) => ({ auto: { ...now.auto, on: yes ? [...now.auto.on, key] : now.auto.on.filter((k) => k !== key) } }));
-  const group = (title, hint, ...items) => el("div", { className: "group" }, el("h2", {}, title), el("p", { className: "hint" }, hint),
-    el("div", { className: "switches" }, ...items.map(([key, label, off]) => toggle(label, on.includes(key), (yes) => set(key, yes), null, !!off && !on.includes(key)))));
+  const group = (title, hint, ...items) => {
+    const active = items.filter(([key]) => on.includes(key)).length;
+    // Die Schalter entstehen erst beim Ausklappen.
+    const body = () => [el("p", { className: "hint" }, hint),
+      el("div", { className: "switches" }, ...items.map(([key, label, off]) => toggle(label, on.includes(key), (yes) => set(key, yes), null, !!off && !on.includes(key))))];
+    const summary = el("summary", {}, el("h2", {}, title), el("span", { className: active ? "some" : "" }, active ? t`${active} an` : t("Aus")));
+    const open = unfolded.has(title);
+    return el("details", { className: "group", open, ontoggle: ({ target }) => {
+      if (target.open === unfolded.has(title)) return;
+      unfolded[target.open ? "add" : "delete"](title);
+      while (summary.nextSibling) summary.nextSibling.remove();
+      if (target.open) target.append(...body());
+    } }, summary, ...(open ? body() : []));
+  };
   const restart = (key) => t(choices.connectable && !choices.connectable.includes(key)
     ? "Auf diesem PC nicht gefunden."
     : "Starte das Spiel einmal neu, nachdem du hier etwas eingeschaltet hast.");
   const mic = s.audio.mic_on ? "" : t(" Für deine eigene Reaktion muss unter „Ton“ das Mikrofon an sein.");
+  const kills = (key, from, to) => [t("Kill"), t("Doppel-Kill"), t("Dreifach-Kill"), t("Vierfach-Kill"), t("Fünffach-Kill"), t("Sechsfach-Kill")]
+    .slice(from - 1, to).map((label, i) => [`${key}.${from + i}`, label]);
   const buffer = view.buffer_seconds < 30 ? t` Dein Puffer hält nur ${lengthName(view.buffer_seconds)}, längere Momente passen nicht ganz hinein.` : "";
   return [
     el("p", { className: "lead" }, t("Passiert etwas davon, speichert clipper von allein: ab 10 Sekunden davor bis 5 Sekunden danach. Was zusammengehört, wird ein Clip.") + buffer),
-    group(t("Jedes Spiel"), t("Klappt auch, wenn ein Spiel nichts meldet, etwa VALORANT oder Fortnite. clipper hört erst kurz zu, was bei dir normal laut ist.") + mic,
+    group(t("Jedes Spiel"), t("Klappt auch, wenn ein Spiel nichts meldet, etwa Fortnite oder Apex Legends. clipper hört erst kurz zu, was bei dir normal laut ist.") + mic,
       ["any.mic", t("Laute Reaktion"), !s.audio.mic_on], ["any.discord", t("Discord rastet aus")], ["any.game", t("Lauter Moment im Spiel")]),
     group("Counter-Strike 2", restart("cs."),
       ["cs.2", t("2 Kills in einer Runde")], ["cs.3", t("3 Kills in einer Runde")], ["cs.4", t("4 Kills in einer Runde")], ["cs.5", t("5 Kills in einer Runde")],
       ["cs.headshot", t("Kopfschuss")], ["cs.mvp", t("MVP der Runde")], ["cs.bomb", t("Bombe gelegt oder entschärft, egal von wem")]),
+    group("Dota 2", choices.connectable && !choices.connectable.includes("dota.") ? t("Auf diesem PC nicht gefunden.")
+      : t("Trag in Steam unter „Eigenschaften“ von Dota 2 die Startoption -gamestateintegration ein und starte das Spiel neu, sonst meldet es nichts."),
+      ...kills("dota", 1, 3), ["dota.4", "Ultra-Kill"], ["dota.5", "Rampage"], ["dota.win", t("Sieg")]),
+    group("KovaaK's", choices.connectable && !choices.connectable.includes("kovaak.") ? t("Auf diesem PC nicht gefunden.")
+      : t("Ein Clip für jedes Szenario, von 2 Sekunden vor dem Start bis 3 Sekunden nach dem Ende. Solange KovaaK's läuft, hält der Puffer dafür mindestens 75 Sekunden. Für längere Szenarien stell ihn unter „Aufnahme“ höher, sonst fehlt der Anfang."),
+      ["kovaak.run", t("Ganzes Szenario")]),
     group("League of Legends", t("Bei Drache und Baron reicht es, wenn du geholfen hast."),
-      ["lol.1", t("Kill")], ["lol.2", t("Doppel-Kill")], ["lol.3", t("Dreifach-Kill")], ["lol.4", t("Vierfach-Kill")], ["lol.5", t("Fünffach-Kill")],
-      ["lol.first", t("First Blood")], ["lol.ace", t("Ace")], ["lol.epic", t("Drache oder Baron")]),
+      ...kills("lol", 1, 5), ["lol.first", t("First Blood")], ["lol.ace", t("Ace")], ["lol.epic", t("Drache oder Baron")]),
+    group("Marvel Rivals", t("clipper liest die Einblendung rechts im Bild. Dort muss DOUBLE!, TRIPLE! und so weiter stehen, in anderen Sprachen erkennt es nichts."),
+      ...kills("mr", 2, 6)),
+    group("Overwatch", t("clipper erkennt die Namen, die nach einem Kill unter dem Fadenkreuz stehen. Hast du nur geholfen, zählt das wie im Spiel mit."),
+      ...kills("ow", 1, 5)),
     group("Rocket League", restart("rl."),
       ["rl.goal", t("Tor")], ["rl.save", t("Parade")], ["rl.demo", t("Abriss")], ["rl.crossbar", t("Lattentreffer")], ["rl.end", t("Spielende")]),
+    group("VALORANT", t("clipper erkennt deine Kills an der gelben Umrandung oben rechts. Alle Kills einer Runde ergeben einen Clip, solange höchstens 30 Sekunden dazwischen liegen."),
+      ["val.1", t("Kill")], ["val.2", t("2 Kills in einer Runde")], ["val.3", t("3 Kills in einer Runde")], ["val.4", t("4 Kills in einer Runde")], ["val.5", t("5 Kills in einer Runde")]),
     select(t("Auto-Clips löschen"), [...new Set([0, 7, 30, days])].map((n) => [n, n ? t`nach ${n} Tagen` : t("Nie")]), days,
       (value) => change((now) => ({ auto: { ...now.auto, days: Number(value) } })),
       t("Sie landen im Papierkorb. Favoriten, umbenannte Clips und solche mit Tags bleiben.")),
@@ -301,7 +329,7 @@ function draw() {
         ? "Ist das Limit erreicht, löscht clipper endgültig, erst Auto-Clips, dann die ältesten. Favoriten bleiben und zählen nicht mit."
         : "0 heißt kein Limit. Mit Limit löscht clipper endgültig, erst Auto-Clips, dann die ältesten. Favoriten bleiben."))),
     section(t("Programm"),
-      select(t("Sprache"), [["de", "Deutsch"], ["en", "English"]], s.language, async (language) => {
+      select(t("Sprache"), [["en", "English"], ["de", "Deutsch"]], s.language, async (language) => {
         await change({ language });
         if (view.settings.language === language) location.reload();
       }),
@@ -325,12 +353,19 @@ function draw() {
     return button;
   });
   const focused = document.activeElement?.classList.contains("tab");
-  const label = $("settings").contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
+  const active = $("settings").contains(document.activeElement) ? document.activeElement : null;
+  const label = active?.getAttribute("aria-label");
+  const gameOf = (details) => details?.querySelector("h2").textContent;
+  const game = gameOf(active?.closest("details"));
   $("settings").replaceChildren(
     el("nav", { className: "tabs", ariaLabel: t("Bereiche der Einstellungen") }, ...tabs),
     el("div", { className: "rows" }, ...sections.find(({ title }) => title === tab).rows));
   if (focused) $("settings").querySelector('.tab[aria-current="true"]').focus();
-  else if (label) $("settings").querySelector(`[aria-label="${CSS.escape(label)}"]`)?.focus({ preventScroll: true });
+  else if (label || game) {
+    // „Kill“ heißt ein Schalter in mehreren Spielen.
+    const place = game ? [...$("settings").querySelectorAll("details")].find((d) => gameOf(d) === game) : $("settings");
+    place?.querySelector(label ? `[aria-label="${CSS.escape(label)}"]` : "summary")?.focus({ preventScroll: true });
+  }
   $("settings").scrollTop = top;
 }
 

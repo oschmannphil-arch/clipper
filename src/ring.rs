@@ -143,6 +143,16 @@ impl Ring {
         self.cut((length + ago).saturating_sub(still), ago.saturating_sub(still))
     }
 
+    /// Fertige Abschnitte, die nach `last` begonnen haben, der älteste zuerst. Jeder beginnt mit einem Keyframe.
+    pub fn after(&self, last: Instant) -> Vec<(Instant, Chunk)> {
+        let begun = |start| self.seen.checked_sub(between(start, self.last)).unwrap_or(last);
+        // Den letzten Abschnitt füllt die Aufnahme noch, eine zweite Hand daran ließe sie ihn kopieren.
+        let closed = self.gops.range(..self.gops.len().saturating_sub(1)).map(|(start, data)| (begun(*start), data));
+        // Wann ein Bild ankam, schwankt etwas, und ein Abschnitt dauert eine Sekunde.
+        let new = closed.filter(|(at, _)| *at > last + Duration::from_millis(500));
+        new.map(|(at, data)| (at, data.clone())).collect()
+    }
+
     /// Von `from` bis `ago` vor dem letzten Bild.
     fn cut(&self, from: Duration, ago: Duration) -> Option<Vec<Chunk>> {
         let (_, open) = self.gops.back()?;

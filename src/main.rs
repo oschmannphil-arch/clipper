@@ -12,6 +12,7 @@ mod reports;
 mod ring;
 mod settings;
 mod share;
+mod sight;
 mod sources;
 mod text;
 mod update;
@@ -413,12 +414,11 @@ fn save_moment(handle: &AppHandle, moment: Moment) {
         capture::log(&format!("Auto-Clip {}: nicht mehr im Puffer", moment.title));
         return;
     };
-    let game = app.recorder.game();
     let handle = handle.clone();
     std::thread::spawn(move || {
         let app = handle.state::<App>();
         let _one_at_a_time = app.saving.lock().unwrap();
-        let result = clips::add_auto(&app.settings().dir, game.as_deref(), moment.title, |out| clips::write_clip(&ts, Sound::All, out));
+        let result = clips::add_auto(&app.settings().dir, moment.game.as_deref(), &moment.title, |out| clips::write_clip(&ts, Sound::All, out));
         finish(&handle, Kind::Clip, result, say!("Auto-Clip gespeichert: {}", "Auto clip saved: {}", moment.title));
     });
 }
