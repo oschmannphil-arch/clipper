@@ -233,6 +233,9 @@ fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Outco
         }
         refresh_tray(&handle);
     }
+    if new.sound && new.sound_volume != old.sound_volume {
+        play_sound(new.sound_volume); // zum Anhören
+    }
     let saved = new.save(&app.settings_file);
     if new.limit_gb != old.limit_gb || new.dir != old.dir || new.auto.days != old.auto.days {
         tidy(&new);
@@ -316,7 +319,7 @@ fn finish(handle: &AppHandle, kind: Kind, result: Outcome<String>, message: Stri
     match result {
         Ok(id) => {
             if settings.sound {
-                play_sound();
+                play_sound(settings.sound_volume);
             }
             if settings.overlay {
                 // Im Spiel bleibt die Maus beim Spiel, sonst führt ein Klick zum Kürzen und Teilen.
@@ -668,13 +671,38 @@ fn look_for_update(handle: &AppHandle) -> bool {
 // ---------- Rückmeldung ----------
 
 /// Im Spiel ist das Fenster nicht zu sehen, deshalb eine hörbare Bestätigung.
-fn play_sound() {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-        static SOUND: &[u8] = include_bytes!("../assets/saved.wav");
-        unsafe { PlaySoundW(SOUND.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+fn play_sound(volume: f32) {
+    let sound = saved_sound(volume);
+    // Der eigene Thread hält die Daten, bis der Ton zu Ende ist.
+    std::thread::spawn(move || {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT};
+            PlaySoundW(sound.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_NODEFAULT);
+        }
+        drop(sound);
+    });
+}
+
+/// Die WAV-Datei mit angepasster Lautstärke. Ihre Spitze liegt unter 50 %, doppelt so laut übersteuert also nicht.
+fn saved_sound(volume: f32) -> Vec<u8> {
+    let mut wav = include_bytes!("../assets/saved.wav").to_vec();
+    let samples = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
+    for sample in wav[samples..].as_chunks_mut().0 {
+        *sample = ((i16::from_le_bytes(*sample) as f32 * volume) as i16).to_le_bytes();
     }
+    wav
+}
+
+#[test]
+fn alert_volume_scales_without_clipping() {
+    let peak = |volume| {
+        let wav = saved_sound(volume);
+        let start = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
+        wav[start..].as_chunks().0.iter().map(|s| i16::from_le_bytes(*s).unsigned_abs()).max().unwrap()
+    };
+    assert_eq!(saved_sound(1.0), include_bytes!("../assets/saved.wav"));
+    assert_eq!((peak(0.0), peak(2.0)), (0, peak(1.0) * 2));
 }
 
 const TRAY: &str = "tray";

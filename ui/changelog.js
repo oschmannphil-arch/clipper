@@ -1,5 +1,10 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.3.2", changes: [
+    "Der Ton beim Speichern hat einen eigenen Lautstärkeregler. Beim Loslassen hörst du ihn zur Probe.",
+  ], en: [
+    "The sound when saving has its own volume slider. Let go of it to hear a preview.",
+  ] },
   { version: "1.3.1", changes: [
     "Die Option HEVC ist weg. Sie sparte nur Speicher, machte nichts flüssiger, und viele Programme spielen solche Clips nicht ab.",
   ], en: [

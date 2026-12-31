@@ -308,6 +308,7 @@ function draw() {
       ] : [])),
     section(t("Meldungen"),
       toggle(t("Ton beim Speichern"), s.sound, (sound) => change({ sound })),
+      ...(s.sound ? [volume(t("Lautstärke des Tons"), s.sound_volume, (sound_volume) => change({ sound_volume }))] : []),
       toggle(t("Einblendung beim Speichern"), s.overlay, (overlay) => change({ overlay }), t("Außerhalb von Spielen kannst du darauf klicken und den Clip gleich bearbeiten. In exklusivem Vollbild ist sie nicht zu sehen."))),
     section(t("Speicher"),
       row(t("Clip-Ordner"), el("div", { className: "pair" },

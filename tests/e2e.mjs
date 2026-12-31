@@ -527,6 +527,10 @@ try {
   await main.click("#changelog-close");
   check("Was ist neu", news.startsWith(`Version ${version}`), news.slice(0, 80));
   await until("Änderungsliste geleert", 5, async () => !(await main.textContent("#changelog-list")));
+  await main.click('.tab:text-is("Meldungen")');
+  await row("Lautstärke des Tons").locator("input").fill("0.3");
+  await until("Lautstärke gespeichert", 10, async () => Math.abs((await state()).settings.sound_volume - 0.3) < 0.01);
+  check("Lautstärke des Tons einstellbar", true);
   await main.click('.tab:text-is("Tasten")');
   await row("Aufnahme starten und beenden").locator(".key").click();
   await main.keyboard.press("F8");

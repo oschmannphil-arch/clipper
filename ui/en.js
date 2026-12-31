@@ -78,7 +78,7 @@ export default {
   "Ohne Taste ist das Mikrofon immer offen.": "Without a key the microphone is always open.",
 
   // Einstellungen: Meldungen, Speicher, Programm
-  "Meldungen": "Alerts", "Ton beim Speichern": "Sound when saving", "Einblendung beim Speichern": "Popup when saving",
+  "Meldungen": "Alerts", "Ton beim Speichern": "Sound when saving", "Lautstärke des Tons": "Sound volume", "Einblendung beim Speichern": "Popup when saving",
   "Außerhalb von Spielen kannst du darauf klicken und den Clip gleich bearbeiten. In exklusivem Vollbild ist sie nicht zu sehen.": "Outside of games you can click it to edit the clip right away. It isn't visible in exclusive fullscreen.",
   "Speicher": "Storage", "Clip-Ordner": "Clip folder", "Höchstens belegen": "Use at most", "Speicherlimit in GB": "Storage limit in GB",
   "Ist das Limit erreicht, löscht clipper endgültig, erst Auto-Clips, dann die ältesten. Favoriten bleiben und zählen nicht mit.": "When the limit is reached, clipper permanently deletes auto clips first, then the oldest. Favorites stay and don't count.",

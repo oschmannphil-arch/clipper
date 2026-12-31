@@ -144,6 +144,7 @@ pub struct Settings {
     pub audio: Audio,
     pub auto: Auto,
     pub sound: bool,
+    pub sound_volume: f32,
     pub overlay: bool,
     pub dir: PathBuf,
     /// 0 = kein Limit.
@@ -176,6 +177,7 @@ impl Default for Settings {
             audio: Audio::default(),
             auto: Auto::default(),
             sound: true,
+            sound_volume: 1.0,
             overlay: true,
             dir: std::env::home_dir().unwrap_or_default().join("Videos").join("Clips"),
             limit_gb: 0,
@@ -211,7 +213,7 @@ impl Settings {
             profile.seconds = profile.seconds.clamp(5, 600);
         }
         let audio = &mut self.audio;
-        for volume in [&mut audio.game_volume, &mut audio.mic_volume, &mut audio.discord_volume] {
+        for volume in [&mut audio.game_volume, &mut audio.mic_volume, &mut audio.discord_volume, &mut self.sound_volume] {
             *volume = if volume.is_finite() { volume.clamp(0.0, 2.0) } else { 1.0 };
         }
         self
@@ -303,10 +305,11 @@ mod tests {
     #[test]
     fn survives_partial_broken_and_extreme_files() {
         let file = std::env::temp_dir().join(format!("clipper-settings-{}.json", std::process::id()));
-        std::fs::write(&file, r#"{"shortcuts": [{"keys":"F7","seconds":99999}], "fps": 1, "audio": {"mic_volume": 50}}"#)
+        std::fs::write(&file, r#"{"shortcuts": [{"keys":"F7","seconds":99999}], "fps": 1, "audio": {"mic_volume": 50}, "sound_volume": -1}"#)
             .unwrap();
         let s = Settings::load(&file);
         assert_eq!((s.buffer_seconds(), s.fps, s.audio.mic_volume, s.audio.separate), (600, 10, 2.0, true));
+        assert_eq!((s.sound_volume, Settings::default().sound_volume), (0.0, 1.0));
         assert_eq!(s.hotkeys(), ["F7", "Alt+F9", "Alt+F8", "Alt+F7"]);
         assert_eq!(Settings { buffer: 30, ..s.clone() }.checked().buffer_seconds(), 30);
         assert_eq!(Settings { buffer: 9999, ..s.clone() }.checked().buffer_seconds(), 600);
