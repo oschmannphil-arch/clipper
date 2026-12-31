@@ -41,7 +41,7 @@ function pressAnd(after, ...keys) {
 const running = (name) => Number(ps(`@(Get-Process ${name} -ErrorAction Ignore).Count`));
 // Nur die WebView-Prozesse von clipper, andere Programme benutzen denselben Namen.
 const browsers = () => Number(ps("@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object CommandLine -Match 'dev.clipper.desktop').Count"));
-const memory = (label) => console.log(`       ${label}: ${ps("Get-Process clipper, ffmpeg, msedgewebview2 -ErrorAction Ignore | Group-Object Name | ForEach-Object { $_.Name + ' ' + [int](($_.Group | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB) + ' MB privat, ' + [int](($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB) + ' MB gesamt' }").replaceAll("\r\n", "; ")}`);
+const memory = (label) => console.log(`       ${label}: ${ps("Get-Process clipper, ffmpeg, msedgewebview2 -ErrorAction Ignore | Group-Object Name | ForEach-Object { $_.Name + ' ' + [int](($_.Group | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB) + ' MB privat, ' + [int](($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB) + ' MB gesamt' }; exit 0").replaceAll("\r\n", "; ")}`);
 const kill = (name) => spawnSync("taskkill", ["/F", "/IM", `${name}.exe`]);
 
 function files(kind = ".mp4") {
@@ -123,6 +123,8 @@ try {
   await main.click('.tab:text-is("Aufnahme")');
   await main.click("text=720p");
   await until("neue Auflösung", 60, async () => (await state()).status.height === 720);
+  const lengths = (await state()).settings.shortcuts.map((x) => x.seconds);
+  check("Zwei schnelle Änderungen bleiben beide", lengths[0] === 10, lengths);
   await buffered(12);
   await show();
 

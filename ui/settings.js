@@ -7,16 +7,22 @@ let refreshState = async () => {};
 
 export function init(refresh) { refreshState = refresh; }
 
-async function change(part) {
-  try {
-    await invoke("set_settings", { settings: { ...view.settings, ...part } });
-  } catch (message) {
-    toast(String(message));
-  }
-  await refreshState();
-  draw();
+/* Nacheinander und immer vom aktuellen Stand aus, sonst überschreibt die zweite schnelle Änderung die erste. */
+let pending = Promise.resolve();
+function change(part) {
+  pending = pending.then(async () => {
+    try {
+      const now = view.settings;
+      await invoke("set_settings", { settings: { ...now, ...(typeof part === "function" ? part(now) : part) } });
+    } catch (message) {
+      toast(String(message));
+    }
+    await refreshState();
+    draw();
+  });
+  return pending;
 }
-const changeAudio = (part) => change({ audio: { ...view.settings.audio, ...part } });
+const changeAudio = (part) => change((now) => ({ audio: { ...now.audio, ...part } }));
 
 /* Bausteine */
 
@@ -106,16 +112,16 @@ function sourceRow(s) {
 }
 
 function shortcutRows(s) {
-  const update = (index, part) => change({ shortcuts: s.shortcuts.map((x, i) => (i === index ? { ...x, ...part } : x)) });
+  const update = (index, part) => change((now) => ({ shortcuts: now.shortcuts.map((x, i) => (i === index ? { ...x, ...part } : x)) }));
   const rows = s.shortcuts.map((shortcut, i) => el("div", { className: "row" },
     el("label", { className: "inline" }, "Clip mit", el("input", {
       type: "number", min: 5, max: 600, value: shortcut.seconds, ariaLabel: "Länge in Sekunden",
       onchange: (e) => update(i, { seconds: Math.round(Number(e.target.value)) || 30 }),
     }), "Sekunden"),
     el("div", { className: "pair" }, keyButton(shortcut.keys, (keys) => update(i, { keys })),
-      s.shortcuts.length > 1 ? el("button", { className: "quiet", onclick: () => change({ shortcuts: s.shortcuts.filter((_, j) => j !== i) }) }, "Entfernen") : null)));
+      s.shortcuts.length > 1 ? el("button", { className: "quiet", onclick: () => change((now) => ({ shortcuts: now.shortcuts.filter((_, j) => j !== i) })) }, "Entfernen") : null)));
   const free = ["F8", "F9", "F10", "F7", "F6"].map((k) => k).find((k) => !s.shortcuts.some((x) => x.keys === k)) ?? "Alt+F10";
-  rows.push(el("button", { className: "add", onclick: () => change({ shortcuts: [...s.shortcuts, { keys: free, seconds: 120 }] }) }, "Weitere Taste"));
+  rows.push(el("button", { className: "add", onclick: () => change((now) => ({ shortcuts: [...now.shortcuts, { keys: free, seconds: 120 }] })) }, "Weitere Taste"));
   return rows;
 }
 
