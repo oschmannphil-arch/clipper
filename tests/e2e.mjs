@@ -177,15 +177,16 @@ ps(`[void](New-Item 'HKCU:\\Software\\Valve\\Steam' -Force); Set-ItemProperty 'H
 
 // Echte Spielszene mit fünf Kills in Overwatch. Davor und danach laufen ihre ersten zwei Sekunden in Schleife.
 const scene = "https://raw.githubusercontent.com/dawhn/crispy-test-resources/4dc1aebf35b9aef5705ee053a500907ec81f2318/videos/main-video-overwatch.mp4";
+// Ohne Ton, sonst gibt er beim Abspielen das Tempo vor, und die Attrappe für den Ton läuft hier nur halb so schnell.
 const film = async (out, ...args) => {
   if (!fs.existsSync("szene.mp4")) fs.writeFileSync("szene.mp4", Buffer.from(await (await fetch(scene)).arrayBuffer()));
-  spawnSync("ffmpeg", ["-v", "error", "-y", "-i", "szene.mp4", ...args, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p", out], { stdio: "inherit" });
+  spawnSync("ffmpeg", ["-v", "error", "-y", "-i", "szene.mp4", ...args, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p", out], { stdio: "inherit" });
   return [path.resolve(out)];
 };
 const small = "[0:v]fps=30,scale=1000:562";
 const calm = (seconds) => `trim=0:2,loop=${seconds / 2 - 1}:60,setpts=N/30/TB`;
 
-let game;
+let game, clock;
 try {
   await start();
   await until("Aufnahme", 90, async () => (await state()).status.state === "recording");
@@ -258,8 +259,9 @@ try {
     const folder = path.join(steam, "steamapps", "common", name);
     fs.mkdirSync(folder, { recursive: true });
     fs.copyFileSync(ffplay, path.join(folder, "testspiel.exe"));
-    game = spawn(path.join(folder, "testspiel.exe"), ["-loglevel", "error", "-window_title", `${name} Fenster`, ...input],
-      { stdio: "ignore", env: { ...env, SDL_RENDER_DRIVER: "software", SDL_AUDIODRIVER: "dummy" } });
+    game = spawn(path.join(folder, "testspiel.exe"), ["-loglevel", "error", "-stats", "-window_title", `${name} Fenster`, ...input],
+      { stdio: ["ignore", "ignore", "pipe"], env: { ...env, SDL_RENDER_DRIVER: "software", SDL_AUDIODRIVER: "dummy" } });
+    game.stderr.on("data", (text) => { clock = String(text).trim(); });
     await sleep(3000);
     ps(`(New-Object -ComObject WScript.Shell).AppActivate('${name} Fenster')`);
     await until(`${name} erkannt`, 20, async () => (await state()).game === name);
@@ -345,7 +347,7 @@ try {
   check("Spiele sind verbunden", connected() === 2 && rates() === "2,2", [connected(), rates()]);
 
   /** Spielt `name` und prüft den Clip, der dabei von selbst entsteht. */
-  const auto = (name, title, seconds, act, input) => record(name, title, seconds, act, input).catch((e) => check(`Auto-Clip in ${name}`, false, String(e))).finally(() => game.kill());
+  const auto = (name, title, seconds, act, input) => record(name, title, seconds, act, input).catch((e) => check(`Auto-Clip in ${name}`, false, { fehler: String(e), abspieler: clock })).finally(() => game.kill());
   const record = async (name, title, seconds, act, input) => {
     await play(name, input);
     await buffered(14); // Der Clip beginnt zehn Sekunden vor dem Ereignis und soll nur das Spiel zeigen.
