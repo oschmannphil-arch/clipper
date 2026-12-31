@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::{ffmpeg, log};
 use crate::ring::Chunk;
-use crate::settings::write_atomic;
+use crate::settings::{Sound, write_atomic};
 
 const DESKTOP: &str = "Desktop";
 /// Rohdateien laufender Aufnahmen. Ordner mit Punkt am Anfang zeigt die Bibliothek nicht.
@@ -265,11 +265,17 @@ pub fn enforce_limit(dir: &Path, limit: u64) -> usize {
 
 const TRACKS: [&str; 4] = ["Mix", "Spiel", "Mikrofon", "Discord"];
 
-/// Verpackt einen TS-Strom ohne Neukodieren als MP4. Alle Tonspuren bleiben erhalten.
-fn remux(input: &OsStr, out: &Path) -> std::process::Command {
+/// Verpackt einen TS-Strom als MP4, das Bild wird nie neu kodiert.
+fn remux(input: &OsStr, sound: Sound, out: &Path) -> std::process::Command {
     let mut cmd = ffmpeg("-y -f mpegts -i");
-    cmd.arg(input).args(["-map", "0", "-c", "copy", "-movflags", "+faststart"]);
-    for (i, name) in TRACKS.iter().enumerate() {
+    cmd.arg(input).args(["-c", "copy", "-movflags", "+faststart"]);
+    cmd.args(match sound {
+        Sound::All => "-map 0",
+        Sound::Game => "-map 0:v -map 0:a:1",
+        Sound::Voice => "-map 0:v -filter_complex [0:a:1][0:a:2]amix=normalize=0 -c:a aac -b:a 160k",
+    }.split(' '));
+    let tracks: &[&str] = if sound == Sound::Game { &TRACKS[1..2] } else { &TRACKS };
+    for (i, name) in tracks.iter().enumerate() {
         cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("handler_name={name}"));
         cmd.arg(format!("-disposition:a:{i}")).arg(if i == 0 { "default" } else { "0" });
     }
@@ -279,8 +285,8 @@ fn remux(input: &OsStr, out: &Path) -> std::process::Command {
 
 const WRITE_FAILED: &str = "Die Datei ließ sich nicht schreiben. Ist der Datenträger voll?";
 
-pub fn write_clip(ts: &[Chunk], out: &Path) -> Result<(), String> {
-    let mut child = remux(OsStr::new("pipe:0"), out).stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+pub fn write_clip(ts: &[Chunk], sound: Sound, out: &Path) -> Result<(), String> {
+    let mut child = remux(OsStr::new("pipe:0"), sound, out).stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().unwrap();
     let written = ts.iter().try_for_each(|chunk| stdin.write_all(chunk));
     drop(stdin);
@@ -291,7 +297,7 @@ pub fn write_clip(ts: &[Chunk], out: &Path) -> Result<(), String> {
 /// Wandelt eine fertige Aufnahme um. Die Rohdatei verschwindet erst, wenn das geklappt hat.
 pub fn add_tape(dir: &Path, tape: &Path, game: Option<&str>) -> Result<String, String> {
     let id = add(dir, game, None, Kind::Recording, |out| {
-        let status = remux(tape.as_os_str(), out).status().map_err(|e| e.to_string())?;
+        let status = remux(tape.as_os_str(), Sound::All, out).status().map_err(|e| e.to_string())?;
         status.success().then_some(()).ok_or(WRITE_FAILED.into())
     })?;
     let _ = std::fs::remove_file(tape);

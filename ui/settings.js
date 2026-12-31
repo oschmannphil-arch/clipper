@@ -115,15 +115,19 @@ function sourceRow(s) {
 
 function shortcutRows(s) {
   const update = (index, part) => change((now) => ({ shortcuts: now.shortcuts.map((x, i) => (i === index ? { ...x, ...part } : x)) }));
+  const sounds = [["all", "Ganzer Ton"], ["game", "Nur Spiel"], ["voice", "Spiel und Mikrofon"]];
   const rows = s.shortcuts.map((shortcut, i) => el("div", { className: "row" },
-    el("label", { className: "inline" }, "Clip mit", el("input", {
+    el("label", { className: "inline" }, el("input", {
       type: "number", min: 5, max: 600, value: shortcut.seconds, ariaLabel: "Länge in Sekunden",
       onchange: (e) => update(i, { seconds: Math.round(Number(e.target.value)) || 30 }),
     }), "Sekunden"),
-    el("div", { className: "pair" }, keyButton(shortcut.keys, (keys) => update(i, { keys })),
+    el("div", { className: "pair" },
+      s.audio.separate ? el("select", { ariaLabel: `Ton für ${keyName(shortcut.keys)}`, onchange: (e) => update(i, { sound: e.target.value }) },
+        ...sounds.map(([key, text]) => el("option", { value: key, selected: key === (shortcut.sound ?? "all") }, text))) : null,
+      keyButton(shortcut.keys, (keys) => update(i, { keys })),
       s.shortcuts.length > 1 ? el("button", { className: "quiet", onclick: () => change((now) => ({ shortcuts: now.shortcuts.filter((_, j) => j !== i) })) }, "Entfernen") : null)));
   const free = ["F8", "F9", "F10", "F7", "F6"].map((k) => k).find((k) => !s.shortcuts.some((x) => x.keys === k)) ?? "Alt+F10";
-  rows.push(el("button", { className: "add", onclick: () => change((now) => ({ shortcuts: [...now.shortcuts, { keys: free, seconds: 120 }] })) }, "Weitere Taste"));
+  rows.push(el("button", { className: "add", onclick: () => change((now) => ({ shortcuts: [...now.shortcuts, { keys: free, seconds: 30, sound: "all" }] })) }, "Weitere Taste"));
   return rows;
 }
 

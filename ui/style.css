@@ -64,7 +64,7 @@ select { cursor: pointer; max-width: 340px; }
 ::placeholder { color: var(--soft); opacity: 1; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 
-.inline { display: inline-flex; align-items: center; gap: 10px; color: var(--soft); }
+.inline { white-space: nowrap; display: inline-flex; align-items: center; gap: 10px; color: var(--soft); }
 .pair { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .spacer { flex: 1; }
 .hint { color: var(--soft); font-size: 13px; max-width: 60ch; }

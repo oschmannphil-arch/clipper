@@ -42,15 +42,20 @@ function draw() {
   $("strip").setAttribute("aria-label", `${Math.floor(buffered)} von ${buffer_seconds} Sekunden im Puffer`);
   $("fill").style.width = `${(100 * buffered) / buffer_seconds}%`;
   // Ist der Puffer länger als jede Taste, gibt es eine Marke für alles.
-  const marks = s.shortcuts.filter((x) => x.seconds <= buffer_seconds).map(({ keys, seconds }) => ({ name: keyName(keys), seconds }));
-  if (!marks.some((m) => m.seconds === buffer_seconds)) marks.push({ name: "Alles", seconds: buffer_seconds });
+  const marks = [];
+  for (const { keys, seconds, sound } of s.shortcuts.filter((x) => x.seconds <= buffer_seconds)) {
+    const same = marks.find((m) => m.seconds === seconds);
+    if (same) same.name += ` oder ${keyName(keys)}`;
+    else marks.push({ name: keyName(keys), seconds, sound });
+  }
+  if (!marks.some((m) => m.seconds === buffer_seconds)) marks.push({ name: "Alles", seconds: buffer_seconds, sound: "all" });
   marks.sort((a, b) => a.seconds - b.seconds);
   let right = "0px";
-  $("marks").replaceChildren(...marks.map(({ name, seconds }) => {
+  $("marks").replaceChildren(...marks.map(({ name, seconds, sound }) => {
     const mark = el("button", { className: "mark", disabled: !buffered, title: `Die letzten ${lengthName(seconds)} speichern`,
-      onclick: () => invoke("save_clip", { seconds }) }, `${name}, ${seconds} s`);
+      onclick: () => invoke("save_clip", { seconds, sound }) }, `${name}, ${seconds} s`);
     // Kurze Längen rücken bei langem Puffer auseinander, damit die Beschriftungen lesbar bleiben.
-    right = `min(100%, max(${(100 * seconds) / buffer_seconds}%, ${right} + 84px))`;
+    right = `min(100%, max(${(100 * seconds) / buffer_seconds}%, ${right} + ${mark.textContent.length * 7 + 26}px))`;
     mark.style.right = right;
     return mark;
   }));
@@ -75,7 +80,10 @@ async function refreshState() {
   draw();
 }
 
-$("save").onclick = () => invoke("save_clip", { seconds: view.settings.shortcuts[0].seconds });
+$("save").onclick = () => {
+  const { seconds, sound } = view.settings.shortcuts[0];
+  invoke("save_clip", { seconds, sound });
+};
 $("screenshot").onclick = () => invoke("screenshot");
 $("record").onclick = async () => { await invoke("record"); setTimeout(refreshState, 300); };
 $("pause").onclick = async () => { await attempt("set_paused", { paused: !view.paused }); setTimeout(refreshState, 200); };

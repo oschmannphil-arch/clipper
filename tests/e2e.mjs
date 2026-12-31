@@ -174,6 +174,9 @@ try {
   await until("Kachel", 10, () => main.locator(".clip").count());
   check("Einblendung", shown.startsWith("Clip gespeichert"), shown);
   const F9 = await created(".mp4", () => press("F9"));
+  await main.evaluate(() => window.__TAURI__.core.invoke("save_clip", { seconds: 5, sound: "game" }));
+  await sleep(4000);
+  check("Clip nur mit Spielton", probe(files()[0]).audio === 1, probe(files()[0]));
   check("F9 speichert mehr als F8", probe(F9).seconds > info.seconds, probe(F9).seconds);
 
   const png = await created(".png", () => press("Alt", "F8"));

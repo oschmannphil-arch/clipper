@@ -31,10 +31,23 @@ pub enum Quality {
     High,
 }
 
+/// Welcher Ton in den Clip kommt. Der Puffer enthält immer alle Spuren.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Sound {
+    #[default]
+    All,
+    Game,
+    /// Spiel und Mikrofon, ohne Discord.
+    Voice,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shortcut {
     pub keys: String,
     pub seconds: u64,
+    #[serde(default)]
+    pub sound: Sound,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -108,8 +121,8 @@ impl Default for Settings {
             quality: Quality::Medium,
             encoder: Encoder::Auto,
             shortcuts: vec![
-                Shortcut { keys: "F8".into(), seconds: 30 },
-                Shortcut { keys: "F9".into(), seconds: 60 },
+                Shortcut { keys: "F8".into(), seconds: 30, sound: Sound::All },
+                Shortcut { keys: "F9".into(), seconds: 60, sound: Sound::All },
             ],
             buffer: 0,
             record_key: "Alt+F9".into(),

@@ -88,7 +88,7 @@ pub struct Video {
     label: String,
     input: String,
     output: String,
-    /// Fensteraufnahme liefert nur neue Bilder. Fehlende aufzufüllen gäbe nach einer
+    /// Aufnahmen von der Grafikkarte liefern nur neue Bilder. Fehlende aufzufüllen gäbe nach einer
     /// Pause einen Stau, also behalten ihre Bilder den eigenen Zeitpunkt.
     pub steady: bool,
     pub encoder: Encoder,
@@ -135,10 +135,12 @@ fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
         Grab::Screen { handle, primary } => {
             let mut list = vec![gfx(format!("hmonitor={handle}"))];
             if primary {
-                let args = format!("-f lavfi -i ddagrab=framerate={fps}");
-                let dda = Input { label: "dda", args, gpu: true, scale, steady: true };
-                // Verkleinern kann gfxcapture gleich selbst, sonst ist ddagrab die bessere Wahl.
-                list.insert(usize::from(scale), dda);
+                // Im eigenen Takt schläft ddagrab, unter Windows bis zu 16 ms zu lang, und Bilder kommen doppelt.
+                // So schnell und ohne `dup_frames` wartet es dagegen auf jedes neue Bild von Windows.
+                let args = format!("-r {fps} -f lavfi -i ddagrab=framerate=500:dup_frames=0");
+                let dda = Input { label: "dda", args, gpu: true, scale, steady: false };
+                // gfxcapture verkleinert gleich selbst, malt unter Windows 10 aber einen gelben Rahmen.
+                list.insert(usize::from(scale || crate::sources::BORDERLESS_WINDOW_CAPTURE()), dda);
             }
             let args = format!("-f gdigrab -framerate {fps} -offset_x {x} -offset_y {y} -video_size {w}x{h} -i desktop");
             list.push(Input { label: "gdi", args, gpu: false, scale, steady: true });
@@ -342,6 +344,7 @@ mod tests {
     /// Nimmt wirklich auf, mit dem ffmpeg dieses Rechners. Das Bild steht zwischendurch zwei Sekunden still.
     #[test]
     fn records_picture_and_all_tracks_in_sync() {
+        use crate::settings::Sound;
         use std::sync::{Arc, Mutex};
         let settings = Settings { fps: 30, ..Settings::default() };
         let run = |steady: bool, source: &str| {
@@ -362,9 +365,16 @@ mod tests {
             let _ = child.kill();
             let _ = child.wait();
             let file = std::env::temp_dir().join(format!("clipper-aufnahme-{}-{steady}.mp4", std::process::id()));
-            crate::clips::write_clip(&ring.snapshot(Duration::MAX).unwrap(), &file).unwrap();
+            crate::clips::write_clip(&ring.snapshot(Duration::MAX).unwrap(), Sound::All, &file).unwrap();
             let info = crate::edit::info(&file).unwrap();
             assert_eq!(info.audio_tracks, 4);
+            for sound in [Sound::Game, Sound::Voice] {
+                let part = file.with_extension("ton.mp4");
+                crate::clips::write_clip(&ring.snapshot(Duration::MAX).unwrap(), sound, &part).unwrap();
+                let ton = crate::edit::info(&part).unwrap();
+                assert!(ton.audio_tracks == 1 && (ton.seconds - info.seconds).abs() < 0.2, "{sound:?}: {ton:?}");
+                let _ = std::fs::remove_file(part);
+            }
             let null = ffmpeg("-stats -i").arg(&file).args(["-map", "0:v", "-fps_mode", "passthrough", "-f", "null", "-"]).output().unwrap();
             let text = String::from_utf8_lossy(&null.stderr).to_string();
             let frames: f64 = text.rsplit("frame=").next().and_then(|t| t.split_whitespace().next()?.parse().ok()).unwrap();

@@ -10,7 +10,7 @@ permissions:
   contents: write # für das Release
 
 concurrency:
-  group: windows
+  group: windows-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
