@@ -426,10 +426,12 @@ try {
   await created(".mp4", () => press("F8"));
   check("Minimiert ohne Browser, Clips gehen weiter", running("clipper") === 1 && running("ffmpeg") === 1);
   // Ohne Spiel führt ein Klick auf die Einblendung zum Bearbeiten, auch wenn das Fenster zu ist.
-  pressAnd(`foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 30 };
-    Start-Sleep -Milliseconds 300; $r = New-Object int[] 4; [void][Win.K]::GetWindowRect($w, $r); [void][Win.K]::SetCursorPos(($r[0] + $r[2]) / 2, ($r[1] + $r[3]) / 2);
-    [Win.K]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [Win.K]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)`, "F8");
-  await until("Fenster", 15, windows);
+  await sleep(8000); // Die vorige Einblendung würde beim Erscheinen der neuen verschwinden.
+  const clicked = pressAnd(`foreach ($i in 1..300) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 30 };
+    Start-Sleep -Milliseconds 500; $r = New-Object int[] 4; [void][Win.K]::GetWindowRect($w, $r); [void][Win.K]::SetCursorPos(($r[0] + $r[2]) / 2, ($r[1] + $r[3]) / 2);
+    Start-Sleep -Milliseconds 100; [Win.K]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [Win.K]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero);
+    "Fenster $w bei $r"`, "F8");
+  await until(`Fenster nach Klick, ${clicked}`, 20, windows);
   await connect();
   await main.waitForSelector("#editor:not([hidden])");
   check("Klick auf die Einblendung öffnet den Editor", true, await main.inputValue("#project-title"));
