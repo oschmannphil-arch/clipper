@@ -6,29 +6,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - shell: pwsh
-        run: |
-          Start-Service WinDefend -ErrorAction Continue
-          Set-MpPreference -DisableRealtimeMonitoring $false
-          $p = Get-MpPreference
-          "Ausnahmen: $($p.ExclusionPath -join ', ')"
-          if ($p.ExclusionPath) { Remove-MpPreference -ExclusionPath $p.ExclusionPath }
-          Set-MpPreference -EnableControlledFolderAccess Enabled
-          Start-Sleep 5
-          Get-MpComputerStatus | Format-List AMRunningMode, AMServiceEnabled, RealTimeProtectionEnabled, IsTamperProtected
-          "Schutz: $((Get-MpPreference).EnableControlledFolderAccess)"
+      - uses: actions/checkout@v7
+      - run: |
           Invoke-WebRequest https://github.com/oschmannphil-arch/clipper/releases/download/v1.3.1/clipper_1.3.1_x64-setup.exe -OutFile setup.exe
           Start-Process ./setup.exe /S -Wait
-          $app = Get-ChildItem $env:LOCALAPPDATA/clipper, $env:LOCALAPPDATA/Programs/clipper, 'C:/Program Files/clipper' -Filter clipper.exe -Recurse -ErrorAction Ignore | Select-Object -First 1
-          "App: $($app.FullName)"
-          $ff = Join-Path $app.DirectoryName ffmpeg.exe
-          foreach ($dir in "$HOME/Videos", $HOME) {
-            & $ff -v error -y -f lavfi -i testsrc2 -t 1 "$dir/probe.mp4"
-            "ffmpeg nach ${dir}: $LASTEXITCODE, Datei da: $(Test-Path $dir/probe.mp4)"
-          }
-          Start-Process $app.FullName --tray
-          Start-Sleep 12
-          "Clips-Ordner da: $(Test-Path $HOME/Videos/Clips)"
-          Get-Content $env:LOCALAPPDATA/dev.clipper.desktop/logs/clipper.log
-          "--- Ereignisse"
-          Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1123, 1124, 1127 } -MaxEvents 6 -ErrorAction Continue | ForEach-Object { $_.Message }
+      - run: tests/schutz.ps1
