@@ -138,8 +138,21 @@ const section = (title, ...rows) => ({ title, rows });
 const encoderNames = [["auto", "Automatisch"], ["nvenc", "NVIDIA (NVENC)"], ["amf", "AMD (AMF)"], ["qsv", "Intel (Quick Sync)"], ["cpu", "CPU"]];
 export const encoderName = (key) => encoderNames.find(([k]) => k === key)?.[1] ?? key;
 
+/* Wird zwischen Drücken und Loslassen neu gezeichnet, geht der Klick verloren. */
+let pressed = false;
+let late = false;
+addEventListener("pointerdown", () => { pressed = true; }, true);
+for (const end of ["pointerup", "pointercancel"]) {
+  addEventListener(end, () => {
+    pressed = false;
+    if (late) setTimeout(draw); // erst nach dem Klick
+  }, true);
+}
+
 function draw() {
   if (!view || $("settings").hidden) return;
+  late = pressed;
+  if (late) return;
   const s = view.settings;
   const a = s.audio;
   const has = (key) => key === "auto" || key === "cpu" || !view.encoders || view.encoders.includes(key);

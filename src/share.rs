@@ -33,7 +33,7 @@ pub fn upload(path: &Path, hours: u32) -> Result<String, String> {
     let result = std::fs::copy(path, dir.join(&name)).map_err(|e| e.to_string()).and_then(|_| {
         let output = command("curl")
             .current_dir(&dir)
-            .args(["-sS", "--fail", "--max-time", "1800", "-F", "reqtype=fileupload"])
+            .args(["-sS", "--fail-with-body", "--max-time", "1800", "-F", "reqtype=fileupload"])
             .args(["-F", &format!("time={hours}h"), "-F", &format!("fileToUpload=@{name}"), UPLOAD])
             .output()
             .map_err(|e| format!("curl: {e}"))?;
@@ -42,7 +42,12 @@ pub fn upload(path: &Path, hours: u32) -> Result<String, String> {
             Ok(answer)
         } else {
             crate::capture::log(&format!("Upload: {answer} {}", String::from_utf8_lossy(&output.stderr)));
-            Err("Hochladen hat nicht geklappt. Bist du online?".into())
+            // 22: Der Dienst hat geantwortet, aber abgelehnt.
+            Err(match output.status.code() {
+                Some(0 | 22) => "Der Dienst Litterbox nimmt den Clip gerade nicht an. Mehr steht im Protokoll.",
+                _ => "Hochladen hat nicht geklappt. Bist du online?",
+            }
+            .into())
         }
     });
     let _ = std::fs::remove_dir_all(&dir);

@@ -232,6 +232,7 @@ try {
     execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30", "-t", "1", "-pix_fmt", "yuv420p", path.join(clips, "Testbild.mp4")]);
     const link = await main.evaluate(() => window.__TAURI__.core.invoke("upload_clip", { id: "Testbild.mp4", hours: 1 }).catch((e) => `Fehler: ${e}`));
     check("Link erstellt", link.startsWith("https://"), link);
+    if (!link.startsWith("https://")) console.log(ps("Get-ChildItem $env:LOCALAPPDATA/dev.clipper.desktop -Recurse -Filter clipper.log | Get-Content | Select-String Upload; exit 0"));
     const answer = link.startsWith("https://") ? await fetch(link) : null;
     check("Link liefert den Clip", answer?.ok && Number(answer.headers.get("content-length")) === fs.statSync(path.join(clips, "Testbild.mp4")).size, answer?.status);
   }
