@@ -456,13 +456,24 @@ fn install_update(handle: AppHandle, app: State<App>) -> Outcome {
 fn watch_updates(handle: &AppHandle) {
     let app = handle.state::<App>();
     loop {
+        let mut pause = Duration::from_secs(6 * 60 * 60);
         if app.settings().auto_update {
             match update::check() {
-                Ok(found) => *app.update.lock().unwrap() = found,
-                Err(e) => capture::log(&format!("Update: {e}")),
+                Ok(found) => {
+                    let known = std::mem::replace(&mut *app.update.lock().unwrap(), found.clone());
+                    // Jede Version nur einmal melden.
+                    if let Some(new) = found.filter(|f| known.is_none_or(|k| k.version != f.version)) {
+                        let handle = handle.clone();
+                        update::notify(&new.version, move || show_window(&handle));
+                    }
+                }
+                Err(e) => {
+                    capture::log(&format!("Update: {e}"));
+                    pause = Duration::from_secs(10 * 60); // Direkt nach dem Hochfahren fehlt oft noch das Netz.
+                }
             }
         }
-        std::thread::sleep(Duration::from_secs(6 * 60 * 60));
+        std::thread::sleep(pause);
     }
 }
 

@@ -98,18 +98,21 @@ async function connect() {
   main.on("pageerror", (e) => check("Fehler in der Oberfläche", false, e.message));
 }
 
-// Eine alte Version aus dem Repo aktualisiert sich selbst auf die neueste.
+// Derselbe Stand, als Version 0.9.0 gebaut, meldet das neueste Release und aktualisiert sich darauf.
 if (env.TEST_UPDATE === "true") {
-  const old = await fetch("https://github.com/oschmannphil-arch/clipper/releases/download/v1.0.2/clipper_1.0.2_x64-setup.exe");
-  fs.writeFileSync("alt-setup.exe", Buffer.from(await old.arrayBuffer()));
-  execFileSync(path.resolve("alt-setup.exe"), ["/S"]);
-  await until("Installation der alten Version", 60, () => fs.existsSync(app));
+  execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
+  await until("Installation", 60, () => fs.existsSync(app));
+  fs.copyFileSync("alt/clipper.exe", app);
   const installed = () => ps(`(Get-Item '${app}').VersionInfo.ProductVersion`);
   const before = installed();
   await start();
-  const found = await main.evaluate(() => window.__TAURI__.core.invoke("check_update"));
-  check("Update gefunden", before === "1.0.2" && found?.version === version, { before, found });
-  main.evaluate(() => window.__TAURI__.core.invoke("install_update")).catch(() => {}); // Die App beendet sich dabei
+  const toast = () => ps(`[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime];
+    [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('dev.clipper.desktop') | ForEach-Object { $_.Content.InnerText }; exit 0`);
+  await until("Benachrichtigung", 30, () => toast().includes(`clipper ${version} ist da`)).catch(() => {});
+  check("Benachrichtigung über das Update", toast().includes(`clipper ${version} ist da`), toast());
+  await until("Hinweis im Fenster", 15, async () => (await main.textContent("#notice")).includes(version));
+  check("Hinweis im Fenster", before === "0.9.0", { before, text: await main.textContent("#notice") });
+  await main.click("#notice >> text=Jetzt installieren", { noWaitAfter: true }).catch(() => {}); // Die App beendet sich dabei
   await until("Update installiert", 120, () => installed() === version);
   await until("Neustart nach dem Update", 60, () => running("clipper") === 1);
   check("Update installiert und neu gestartet", true, installed());

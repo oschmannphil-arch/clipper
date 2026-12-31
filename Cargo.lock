@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "clipper"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "arboard",
  "chrono",
@@ -537,6 +537,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "tauri-winrt-notification",
  "trash",
  "wasapi",
  "windows-core 0.101.0",
@@ -3820,6 +3821,17 @@ dependencies = [
  "dunce",
  "embed-resource",
  "toml",
+]
+
+[[package]]
+name = "tauri-winrt-notification"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f01786b66918c193611fdfd1c75e665cdd36e3eb081bc31a8820466c2562d16"
+dependencies = [
+ "thiserror 2.0.28",
+ "windows",
+ "windows-version",
 ]
 
 [[package]]

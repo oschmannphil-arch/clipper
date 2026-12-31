@@ -66,6 +66,28 @@ pub fn check() -> Result<Option<Update>, String> {
     }
 }
 
+/// Windows-Benachrichtigung. Ein Klick darauf ruft `open` auf.
+#[cfg(windows)]
+pub fn notify(version: &str, open: impl Fn() + Send + 'static) {
+    // Dieselbe Kennung trägt der Startmenü-Eintrag, sonst zeigt Windows nichts an.
+    let result = tauri_winrt_notification::Toast::new("dev.clipper.desktop")
+        .title(&format!("clipper {version} ist da"))
+        .text1("Klick hier, um das Update zu installieren.")
+        .on_activated(move |_| {
+            open();
+            Ok(())
+        })
+        .show();
+    if let Err(e) = result {
+        crate::capture::log(&format!("Benachrichtigung: {e}"));
+    }
+}
+
+#[cfg(not(windows))]
+pub fn notify(version: &str, _open: impl Fn() + Send + 'static) {
+    crate::capture::log(&format!("Benachrichtigung: clipper {version} ist da"));
+}
+
 /// Lädt den Installer und prüft ihn gegen die Prüfsumme von GitHub.
 pub fn download(update: &Update) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("clipper-update");

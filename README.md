@@ -32,7 +32,8 @@ weiter. Beenden geht über das Symbol im Infobereich.
   zählen nicht mit.
 - „Link erstellen“ lädt den Clip zu litterbox.catbox.moe hoch. Dort kann ihn jeder mit dem Link ansehen,
   nach höchstens 3 Tagen ist er weg.
-- Updates findet clipper nur, wenn dieses Repo öffentlich ist.
+- Gibt es eine neue Version, meldet clipper sie als Windows-Benachrichtigung und im Fenster. Das klappt nur,
+  solange dieses Repo öffentlich ist.
 
 ## Selbst bauen
 

@@ -37,6 +37,16 @@ jobs:
           Copy-Item $license.FullName redist/ffmpeg-LICENSE.txt
 
       - run: cargo test --release
+      - name: Alte Version für den Update-Test bauen
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          (Get-Content Cargo.toml -Raw) -replace '(?m)^version = ".+?"', 'version = "0.9.0"' | Set-Content Cargo.toml -NoNewline
+          cargo build --release
+          if ($LASTEXITCODE) { throw "Bauen fehlgeschlagen" }
+          mkdir alt | Out-Null
+          Copy-Item target/release/clipper.exe alt/clipper.exe
+          git checkout Cargo.toml Cargo.lock
+
       - name: Installer bauen
         # Im Cache liegt noch der Installer der vorigen Version.
         run: |
