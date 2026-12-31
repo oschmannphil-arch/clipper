@@ -69,6 +69,18 @@ function probe(file) {
     contrast: last("YHIGH") - last("YLOW"), errors };
 }
 
+/** Standbilder ab 100 ms in einem Clip, der durchgehend Bewegung zeigt. */
+function stills(file) {
+  const run = (...args) => spawnSync(args[0], args.slice(1), { encoding: "utf8", maxBuffer: 1e8 }).stdout;
+  const times = run("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time", "-of", "csv=p=0", file).split(/[\s,]+/).filter(Boolean).map(Number);
+  const change = [...run("ffmpeg", "-v", "error", "-i", file, "-map", "0:v", "-fps_mode", "passthrough", "-vf",
+    "scale=320:-2,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-").matchAll(/YAVG=([\d.]+)/g)].map((m) => Number(m[1]));
+  const fresh = times.filter((_, i) => i === 0 || change[i - 1] > 0.02);
+  const gaps = fresh.slice(1).map((t, i) => Math.round((t - fresh[i]) * 1000));
+  const long = gaps.filter((g) => g >= 95);
+  return { neue_bilder_pro_s: Math.round(fresh.length / (times.at(-1) - times[0])), standbilder: long.length, ms_zusammen: long.reduce((a, b) => a + b, 0), laengstes_ms: Math.max(...gaps) };
+}
+
 // ---------- Installieren und starten ----------
 
 const version = fs.readFileSync("Cargo.toml", "utf8").match(/^version = "(.+)"/m)[1];
@@ -174,6 +186,9 @@ try {
   await until("Kachel", 10, () => main.locator(".clip").count());
   check("Einblendung", shown.startsWith("Clip gespeichert"), shown);
   const F9 = await created(".mp4", () => press("F9"));
+  await main.evaluate(() => window.__TAURI__.core.invoke("save_clip", { seconds: 5, sound: "game" }));
+  await sleep(4000);
+  check("Clip nur mit Spielton", probe(files()[0]).audio === 1, probe(files()[0]));
   check("F9 speichert mehr als F8", probe(F9).seconds > info.seconds, probe(F9).seconds);
 
   const png = await created(".png", () => press("Alt", "F8"));
@@ -204,6 +219,9 @@ try {
   info = probe(file);
   check("Clip im Ordner des Spiels", path.basename(path.dirname(file)) === "Test Spiel", file);
   check("Spielbild ist zu sehen", info.contrast > 60 && !info.errors, info);
+  // Das Fenster von clipper ist dabei offen und fragt jede Sekunde den Stand ab.
+  const frozen = stills(file);
+  check("Keine Standbilder bei offenem Fenster", frozen.ms_zusammen < 1000, frozen);
 
   await settings();
   const option = await until("Fenster in der Liste", 20, async () => {

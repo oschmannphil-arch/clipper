@@ -135,7 +135,7 @@ fn window_target(window: &Window, game: Option<String>) -> Option<Target> {
 
 #[cfg(windows)]
 pub use platform::is_key_down;
-pub use platform::{monitors, windows};
+pub use platform::{BORDERLESS_WINDOW_CAPTURE, monitors, windows};
 
 #[cfg(windows)]
 #[allow(non_snake_case)]

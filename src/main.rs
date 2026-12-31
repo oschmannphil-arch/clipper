@@ -16,7 +16,7 @@ mod update;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::image::Image;
@@ -29,7 +29,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use clips::Kind;
 use recorder::{FinishedTape, Recorder, Status};
-use settings::{Encoder, Settings};
+use settings::{Encoder, Settings, Sound};
 
 /// Startparameter beim Autostart: gleich in den Infobereich.
 const IN_TRAY: &str = "--tray";
@@ -87,10 +87,12 @@ fn state(app: State<App>) -> View {
         _ => 1080,
     };
     let tracks = if settings.audio.separate { 4 } else { 1 };
+    // Eigene Zeile: Im Ausdruck unten bliebe der Puffer gesperrt, bis alle Felder fertig sind.
+    let buffered = app.recorder.ring.lock().unwrap().buffered().as_secs_f64();
     View {
         status,
         paused: app.recorder.paused(),
-        buffered: app.recorder.ring.lock().unwrap().buffered().as_secs_f64(),
+        buffered,
         buffer_seconds: settings.buffer_seconds(),
         taping: app.recorder.taping_seconds(),
         game: app.recorder.game(),
@@ -180,7 +182,7 @@ fn on_hotkey(handle: &AppHandle, pressed: &Shortcut) {
     let settings = handle.state::<App>().settings();
     let is = |keys: &str| keys.parse::<Shortcut>().is_ok_and(|s| s == *pressed);
     if let Some(shortcut) = settings.shortcuts.iter().find(|s| is(&s.keys)) {
-        save(handle, shortcut.seconds);
+        save(handle, shortcut.seconds, shortcut.sound);
     } else if is(&settings.record_key) {
         toggle_tape(handle);
     } else if is(&settings.screenshot_key) {
@@ -267,7 +269,7 @@ fn length_name(seconds: u64) -> String {
     }
 }
 
-fn save(handle: &AppHandle, seconds: u64) {
+fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
     let handle = handle.clone();
     std::thread::spawn(move || {
         let app = handle.state::<App>();
@@ -278,9 +280,11 @@ fn save(handle: &AppHandle, seconds: u64) {
             (ring.snapshot(length), ring.buffered().min(length))
         };
         let game = app.recorder.game();
+        // Ohne getrennte Spuren gibt es nur den ganzen Ton.
+        let sound = if app.settings().audio.separate { sound } else { Sound::All };
         let _one_at_a_time = app.saving.lock().unwrap();
         let result = snapshot.ok_or("Es ist noch nichts aufgenommen.".to_string()).and_then(|ts| {
-            clips::add(&app.settings().dir, game.as_deref(), None, Kind::Clip, |out| clips::write_clip(&ts, out))
+            clips::add(&app.settings().dir, game.as_deref(), None, Kind::Clip, |out| clips::write_clip(&ts, sound, out))
         });
         let message = format!("Clip gespeichert, {}", length_name(have.as_secs_f64().round() as u64));
         finish(&handle, Kind::Clip, result, message);
@@ -329,8 +333,8 @@ fn store_tape(handle: &AppHandle, tape: FinishedTape) {
 }
 
 #[tauri::command]
-fn save_clip(handle: AppHandle, seconds: u64) {
-    save(&handle, seconds.clamp(1, 600));
+fn save_clip(handle: AppHandle, seconds: u64, sound: Sound) {
+    save(&handle, seconds.clamp(1, 600), sound);
 }
 
 #[tauri::command]
@@ -454,26 +458,37 @@ fn install_update(handle: AppHandle, app: State<App>) -> Outcome {
 }
 
 fn watch_updates(handle: &AppHandle) {
-    let app = handle.state::<App>();
     loop {
-        let mut pause = Duration::from_secs(6 * 60 * 60);
-        if app.settings().auto_update {
-            match update::check() {
-                Ok(found) => {
-                    let known = std::mem::replace(&mut *app.update.lock().unwrap(), found.clone());
-                    // Jede Version nur einmal melden.
-                    if let Some(new) = found.filter(|f| known.is_none_or(|k| k.version != f.version)) {
-                        let handle = handle.clone();
-                        update::notify(&new.version, move || show_window(&handle));
-                    }
-                }
-                Err(e) => {
-                    capture::log(&format!("Update: {e}"));
-                    pause = Duration::from_secs(10 * 60); // Direkt nach dem Hochfahren fehlt oft noch das Netz.
-                }
+        // Direkt nach dem Hochfahren fehlt oft noch das Netz.
+        let minutes = if look_for_update(handle) { 6 * 60 } else { 10 };
+        std::thread::sleep(Duration::from_secs(minutes * 60));
+    }
+}
+
+/// `false`, wenn GitHub nicht zu erreichen war.
+fn look_for_update(handle: &AppHandle) -> bool {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    let app = handle.state::<App>();
+    // Beim Öffnen des Fensters wird auch gesucht, das soll GitHub nicht überlaufen.
+    if !app.settings().auto_update || last.is_some_and(|t| t.elapsed() < Duration::from_secs(5 * 60)) {
+        return true;
+    }
+    match update::check() {
+        Ok(found) => {
+            *last = Some(Instant::now());
+            let known = std::mem::replace(&mut *app.update.lock().unwrap(), found.clone());
+            // Jede Version nur einmal melden.
+            if let Some(new) = found.filter(|f| known.is_none_or(|k| k.version != f.version)) {
+                let handle = handle.clone();
+                update::notify(&new.version, move || show_window(&handle));
             }
+            true
         }
-        std::thread::sleep(pause);
+        Err(e) => {
+            capture::log(&format!("Update: {e}"));
+            false
+        }
     }
 }
 
@@ -526,7 +541,7 @@ fn show_window(handle: &AppHandle) {
     // Eigener Thread: Unter Windows blockiert sich der Aufbau sonst selbst.
     std::thread::spawn(move || {
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-        let _lock = ONE_AT_A_TIME.lock().unwrap();
+        let lock = ONE_AT_A_TIME.lock().unwrap();
         if let Some(window) = handle.get_webview_window("main") {
             let _ = window.show();
             let _ = window.unminimize();
@@ -544,6 +559,8 @@ fn show_window(handle: &AppHandle) {
         if let Err(e) = build {
             capture::log(&format!("Fenster: {e}"));
         }
+        drop(lock);
+        look_for_update(&handle);
     });
 }
 
@@ -609,7 +626,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .show_menu_on_left_click(false)
         .on_menu_event(|handle, event| match event.id.as_ref() {
             "open" => show_window(handle),
-            "clip" => save(handle, handle.state::<App>().settings().shortcuts[0].seconds),
+            "clip" => {
+                let first = handle.state::<App>().settings().shortcuts[0].clone();
+                save(handle, first.seconds, first.sound);
+            }
             "record" => toggle_tape(handle),
             "pause" => {
                 let recorder = &handle.state::<App>().recorder;

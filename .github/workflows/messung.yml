@@ -4,8 +4,18 @@ permissions: {}
 jobs:
   messung:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - run: choco install ffmpeg -y --no-progress | Select-Object -Last 2
-      - run: python messung.py
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-messung
+          restore-keys: windows-
+      - run: |
+          choco install ffmpeg -y --no-progress | Select-Object -Last 2
+          curl.exe -sSfLO https://github.com/oschmannphil-arch/clipper/releases/download/v1.0.8/clipper_1.0.8_x64-setup.exe
+      - run: cargo build --release
+      - run: node messung.mjs
