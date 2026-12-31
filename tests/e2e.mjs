@@ -330,7 +330,7 @@ try {
   await pick("Was aufnehmen", "auto");
   await main.click('.tab:text-is("Auto-Clips")');
   const switches = { "Counter-Strike 2": "3 Kills in einer Runde", "Dota 2": "Doppel-Kill", "KovaaK's": "Ganzes Szenario", "League of Legends": "Doppel-Kill",
-    "Marvel Rivals": "Vierfach-Kill", "Overwatch": "Doppel-Kill", "Rocket League": "Tor" };
+    "Marvel Rivals": "Sechsfach-Kill", "Overwatch": "Dreifach-Kill", "Rocket League": "Tor" };
   // Die Schalter eines Spiels erscheinen erst, wenn es ausgeklappt ist.
   const flip = async () => {
     for (const [name, label] of Object.entries(switches)) {
@@ -355,7 +355,7 @@ try {
     const clip = await created(".mp4", act, 80);
     await sleep(3000);
     const [info, still] = [probe(clip), stills(clip)];
-    const right = new RegExp(`^(${title}) `).test(path.basename(clip)) && path.basename(path.dirname(clip)) === name;
+    const right = path.basename(clip).startsWith(`${title} `) && path.basename(path.dirname(clip)) === name;
     check(`Auto-Clip in ${name}`, right && files().length === count + 1 && Math.abs(info.seconds - seconds) < 3 && info.audio === 4 && still.ms_zusammen < 1000 && !info.errors,
       { clip: path.basename(clip), ...info, ...still, erwartet: seconds });
     game.kill();
@@ -388,8 +388,9 @@ try {
 
   // Hier meldet das Spiel nichts, die Kills stehen nur im Bild.
   const nothing = async () => {};
-  // Den fünften Namen zeigt die Szene keine Sekunde lang, clipper sieht ihn also nicht immer.
-  await auto("Overwatch", "Vierfach-Kill|Fünffach-Kill", 20, nothing, await film("overwatch.mp4", "-filter_complex",
+  // Der Titel ist das höchste eingeschaltete Ereignis. Manche Namen zeigt die Szene keine Sekunde lang,
+  // clipper sieht also nicht immer alle fünf.
+  await auto("Overwatch", "Dreifach-Kill", 21, nothing, await film("overwatch.mp4", "-filter_complex",
     `${small},split=3[a][b][c];[a]${calm(40)}[vor];[b]setpts=1.2*PTS[kills];[c]${calm(30)}[nach];[vor][kills][nach]concat=n=3:v=1:a=0,fps=30`));
   await auto("MarvelRivals", "Sechsfach-Kill", 23, nothing, await film("rivals.mp4", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "54x20", "-framerate", "1/2",
     "-i", "assets/rivals.gray", "-filter_complex",
