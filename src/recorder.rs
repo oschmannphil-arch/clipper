@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::audio::Hub;
 use crate::capture::{self, DetectError};
-use crate::ring::Ring;
+use crate::ring::{PACKET, Ring, starts_picture};
 use crate::settings::{Encoder, Settings, Source};
 use crate::sources::{Grab, Target, Watcher};
 
@@ -31,6 +31,8 @@ pub enum Status {
 struct Tape {
     path: PathBuf,
     file: Option<BufWriter<File>>,
+    /// Angefangenes Bild. In die Datei kommen nur vollständige.
+    pending: Vec<u8>,
     started: Instant,
     game: Option<String>,
 }
@@ -118,7 +120,7 @@ impl Recorder {
         let game = self.game();
         let mut tape = self.tape.lock().unwrap();
         if tape.is_none() {
-            *tape = Some(Tape { path, file: None, started: Instant::now(), game });
+            *tape = Some(Tape { path, file: None, pending: Vec::new(), started: Instant::now(), game });
         }
         Ok(())
     }
@@ -246,12 +248,12 @@ impl Recorder {
             if self.epoch.load(Ordering::Relaxed) != epoch {
                 return false;
             }
-            if Ring::is_video(packet) {
+            if starts_picture(packet) {
                 picture();
             }
             let (keyframe, header) = {
                 let mut ring = self.ring.lock().unwrap();
-                let keyframe = ring.push(packet, Instant::now());
+                let keyframe = ring.push(packet);
                 (keyframe, if keyframe { ring.header() } else { Vec::new() })
             };
             if keyframe && !running {
@@ -263,15 +265,20 @@ impl Recorder {
         })
     }
 
-    fn write_tape(&self, packet: &[u8], keyframe: bool, header: &[u8]) {
+    fn write_tape(&self, packet: &[u8; PACKET], keyframe: bool, header: &[u8]) {
         let mut slot = self.tape.lock().unwrap();
         let Some(tape) = slot.as_mut() else { return };
         let result = match &mut tape.file {
-            Some(file) => file.write_all(packet),
+            Some(file) => {
+                let result = if starts_picture(packet) { file.write_all(&std::mem::take(&mut tape.pending)) } else { Ok(()) };
+                tape.pending.extend(packet);
+                result
+            }
             None if keyframe => File::create(&tape.path).and_then(|file| {
                 tape.started = Instant::now();
                 let file = tape.file.insert(BufWriter::new(file));
-                file.write_all(header).and_then(|()| file.write_all(packet))
+                tape.pending = packet.to_vec();
+                file.write_all(header)
             }),
             None => Ok(()),
         };

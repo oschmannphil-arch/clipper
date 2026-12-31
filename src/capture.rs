@@ -338,7 +338,7 @@ mod tests {
             let _hub = crate::audio::Hub::start(start, None, &Arc::new(Mutex::new(settings.clone())), child.stdin.take().unwrap());
             let mut ring = crate::ring::Ring::new(Duration::from_secs(60));
             let _ = read_packets(child.stdout.take().unwrap(), |packet| {
-                ring.push(packet, Instant::now());
+                ring.push(packet);
                 start.elapsed() < Duration::from_secs(6)
             });
             let _ = child.kill();

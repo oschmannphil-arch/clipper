@@ -128,7 +128,7 @@ try {
 
   let shown;
   let file = await created(".mp4", () => {
-    shown = pressAnd(`$t = New-Object Text.StringBuilder 200; foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', $null); if ($w -ne [IntPtr]::Zero) { [void][Win.K]::GetWindowText($w, $t, 200); break }; Start-Sleep -Milliseconds 30 }; $t.ToString()`, "F8");
+    shown = pressAnd(`$t = New-Object Text.StringBuilder 200; foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { [void][Win.K]::GetWindowText($w, $t, 200); break }; Start-Sleep -Milliseconds 30 }; $t.ToString()`, "F8");
   });
   let info = probe(file);
   check("F8 speichert 10 s in 720p mit vier Tonspuren", info.seconds >= 9 && info.seconds < 13 && info.height === 720 && info.audio === 4 && info.audible > info.seconds - 1 && !info.errors, info);
@@ -237,7 +237,8 @@ try {
   // ---------- Einstellungen ----------
   await settings();
   await main.screenshot({ path: "bericht/einstellungen.png" });
-  const run = () => ps("(Get-ItemProperty HKCU:/Software/Microsoft/Windows/CurrentVersion/Run).clipper");
+  // Mit Administratorrechten, wie auf dem Testrechner, landet der Eintrag unter HKLM.
+  const run = () => ps("Get-ItemProperty HKCU:/Software/Microsoft/Windows/CurrentVersion/Run, HKLM:/Software/Microsoft/Windows/CurrentVersion/Run | ForEach-Object clipper");
   await main.click('.tab:text-is("Programm")');
   await row("Mit Windows starten").locator("input").click();
   await until("Autostart an", 10, () => run().includes("--tray"));

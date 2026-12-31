@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const PACKET: usize = 188;
 // Von ffmpegs MPEG-TS-Muxer fest vergeben: erster Stream (Video) = 0x100, PMT = 0x1000.
@@ -11,21 +11,49 @@ const PID_PMT: u16 = 0x1000;
 /// Geteilt statt kopiert: Ein Clip belegt beim Speichern keinen zweiten Puffer.
 pub type Chunk = Arc<Vec<u8>>;
 
-/// Hält die letzten Sekunden eines MPEG-TS-Streams, aufgeteilt an Video-Keyframes.
+/// Zeitstempel in MPEG-TS haben 33 Bit und zählen 90 000 pro Sekunde, nach einem Tag also wieder von vorn.
+const CLOCK: f64 = 90_000.0;
+const WRAP: u64 = 1 << 33;
+
+fn between(earlier: u64, later: u64) -> Duration {
+    let ticks = later.wrapping_sub(earlier) % WRAP;
+    Duration::from_secs_f64(if ticks < WRAP / 2 { ticks as f64 / CLOCK } else { 0.0 })
+}
+
+/// Hält die letzten Sekunden eines MPEG-TS-Streams, aufgeteilt an Video-Keyframes. Gemessen wird an den
+/// Zeitstempeln der Bilder, denn ein überlasteter Encoder liefert sie verspätet und in Schüben.
 pub struct Ring {
     keep: Duration,
     pat: Vec<u8>,
     pmt: Vec<u8>,
-    gops: VecDeque<(Instant, Chunk)>,
-    last: Instant,
+    gops: VecDeque<(u64, Chunk)>,
+    last: u64,
+    /// So weit reicht der letzte Abschnitt mit vollständigen Bildern.
+    complete: usize,
     /// Eine neue Aufnahme hat eigene Zeitstempel, also fliegt mit ihrem ersten Bild der alte Inhalt raus.
     /// Bis dahin bleibt er: So lässt sich auch nach dem Ende eines Spiels noch ein Clip speichern.
     fresh: bool,
 }
 
+/// Beginnt mit diesem Paket ein neues Bild?
+pub fn starts_picture(packet: &[u8; PACKET]) -> bool {
+    u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff == PID_VIDEO && packet[1] & 0x40 != 0
+}
+
+/// Zeitstempel aus dem PES-Kopf am Anfang eines Bildes.
+fn timestamp(packet: &[u8; PACKET]) -> Option<u64> {
+    let start = if packet[3] & 0x20 != 0 { 5 + packet[4] as usize } else { 4 };
+    let pes = packet.get(start..start + 14)?;
+    if pes[..3] != [0, 0, 1] || pes[7] & 0x80 == 0 {
+        return None;
+    }
+    let [a, b, c, d, e] = [pes[9], pes[10], pes[11], pes[12], pes[13]].map(u64::from);
+    Some((a >> 1 & 7) << 30 | b << 22 | (c >> 1) << 15 | d << 7 | e >> 1)
+}
+
 impl Ring {
     pub fn new(keep: Duration) -> Self {
-        Ring { keep, pat: Vec::new(), pmt: Vec::new(), gops: VecDeque::new(), last: Instant::now(), fresh: false }
+        Ring { keep, pat: Vec::new(), pmt: Vec::new(), gops: VecDeque::new(), last: 0, complete: 0, fresh: false }
     }
 
     pub fn set_keep(&mut self, keep: Duration) {
@@ -42,7 +70,7 @@ impl Ring {
 
     /// Wie viel ein Clip jetzt enthalten würde, höchstens die eingestellte Länge.
     pub fn buffered(&self) -> Duration {
-        self.gops.front().map_or(Duration::ZERO, |(start, _)| (self.last - *start).min(self.keep))
+        self.gops.front().map_or(Duration::ZERO, |(start, _)| between(*start, self.last).min(self.keep))
     }
 
     /// Kopf, den jeder Ausschnitt braucht, um abspielbar zu sein.
@@ -50,40 +78,40 @@ impl Ring {
         [self.pat.as_slice(), &self.pmt].concat()
     }
 
-    pub fn is_video(packet: &[u8; PACKET]) -> bool {
-        u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff == PID_VIDEO
-    }
-
     /// Liefert zurück, ob mit diesem Paket ein Keyframe beginnt.
-    pub fn push(&mut self, packet: &[u8; PACKET], now: Instant) -> bool {
-        let pid = u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff;
-        match pid {
+    pub fn push(&mut self, packet: &[u8; PACKET]) -> bool {
+        match u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff {
             PID_PAT => self.pat = packet.to_vec(),
             PID_PMT => self.pmt = packet.to_vec(),
             _ => {}
         }
+        let picture = starts_picture(packet);
         let has_adaptation = packet[3] & 0x20 != 0 && packet[4] > 0;
-        let keyframe = pid == PID_VIDEO && has_adaptation && packet[5] & 0x40 != 0;
-        if keyframe {
-            if std::mem::take(&mut self.fresh) {
-                self.gops.clear();
-            }
-            if let Some((_, data)) = self.gops.back_mut() {
-                Arc::make_mut(data).shrink_to_fit(); // sonst bleibt bis zur Hälfte des Puffers ungenutzt
-            }
-            self.gops.push_back((now, Chunk::default()));
-            // Der vorderste Abschnitt darf erst weg, wenn der nächste allein lang genug ist.
-            while self.gops.get(1).is_some_and(|(start, _)| now - *start >= self.keep) {
-                self.gops.pop_front();
-            }
+        let keyframe = picture && has_adaptation && packet[5] & 0x40 != 0;
+        if keyframe && std::mem::take(&mut self.fresh) {
+            self.gops.clear();
         }
         if self.fresh {
             return false;
         }
+        if picture {
+            self.last = timestamp(packet).unwrap_or(self.last);
+            self.complete = self.gops.back().map_or(0, |(_, data)| data.len());
+        }
+        if keyframe {
+            self.complete = 0;
+            if let Some((_, data)) = self.gops.back_mut() {
+                Arc::make_mut(data).shrink_to_fit(); // sonst bleibt bis zur Hälfte des Puffers ungenutzt
+            }
+            self.gops.push_back((self.last, Chunk::default()));
+            // Der vorderste Abschnitt darf erst weg, wenn der nächste allein lang genug ist.
+            while self.gops.get(1).is_some_and(|(start, _)| between(*start, self.last) >= self.keep) {
+                self.gops.pop_front();
+            }
+        }
         // Alles vor dem ersten Keyframe ist nicht dekodierbar.
         if let Some((_, data)) = self.gops.back_mut() {
             Arc::make_mut(data).extend_from_slice(packet);
-            self.last = now;
         }
         keyframe
     }
@@ -91,10 +119,13 @@ impl Ring {
     /// Abspielbarer TS-Stream der letzten `length`, beginnend mit einem Keyframe.
     /// `None`, solange nichts aufgenommen wurde.
     pub fn snapshot(&self, length: Duration) -> Option<Vec<Chunk>> {
-        let first = self.gops.iter().rposition(|(start, _)| self.last - *start >= length).unwrap_or(0);
-        self.gops.front()?;
-        let gops = self.gops.range(first..).map(|(_, data)| data.clone());
-        Some(std::iter::once(Chunk::new(self.header())).chain(gops).collect())
+        let (_, open) = self.gops.back()?;
+        let first = self.gops.iter().rposition(|(start, _)| between(*start, self.last) >= length).unwrap_or(0);
+        let closed = self.gops.range(first..self.gops.len() - 1).map(|(_, data)| data.clone());
+        // Das letzte Bild kommt gerade erst an und wäre abgeschnitten.
+        let end = if self.complete == 0 && first == self.gops.len() - 1 { open.len() } else { self.complete };
+        let open = Chunk::new(open[..end].to_vec());
+        Some(std::iter::once(Chunk::new(self.header())).chain(closed).chain([open]).collect())
     }
 }
 
@@ -102,13 +133,18 @@ impl Ring {
 mod tests {
     use super::*;
 
-    fn packet(pid: u16, keyframe: bool, tag: u8) -> [u8; PACKET] {
+    /// Bilder tragen einen PES-Kopf mit der Zeit in Sekunden.
+    fn packet(pid: u16, keyframe: bool, seconds: f64, tag: u8) -> [u8; PACKET] {
         let mut p = [tag; PACKET];
+        let pts = (seconds * CLOCK) as u64 % WRAP;
         p[0] = 0x47;
-        p[1..3].copy_from_slice(&pid.to_be_bytes());
-        p[3] = if keyframe { 0x30 } else { 0x10 };
+        p[1..3].copy_from_slice(&(pid | 0x4000).to_be_bytes());
+        p[3] = 0x30;
         p[4] = 1;
         p[5] = if keyframe { 0x40 } else { 0 };
+        let time = [(pts >> 29) as u8 & 0xe | 0x21, (pts >> 22) as u8, (pts >> 14) as u8 | 1, (pts >> 7) as u8, (pts << 1) as u8 | 1];
+        p[6..15].copy_from_slice(&[0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5]);
+        p[15..20].copy_from_slice(&time);
         p
     }
 
@@ -119,28 +155,30 @@ mod tests {
     #[test]
     fn keeps_requested_length_and_starts_with_tables_and_keyframe() {
         let mut ring = Ring::new(Duration::from_secs(3));
-        let t0 = Instant::now();
-        ring.push(&packet(PID_PAT, false, 1), t0);
-        ring.push(&packet(PID_PMT, false, 2), t0);
-        assert!(!ring.push(&packet(PID_VIDEO, false, 3), t0));
+        // Mitten in der Aufnahme springen die Zeitstempel auf null zurück.
+        let t0 = WRAP as f64 / CLOCK - 7.5;
+        ring.push(&packet(PID_PAT, false, 0.0, 1));
+        ring.push(&packet(PID_PMT, false, 0.0, 2));
+        assert!(!ring.push(&packet(PID_VIDEO, false, t0, 3)));
         assert!(ring.snapshot(Duration::MAX).is_none());
         assert_eq!(ring.buffered(), Duration::ZERO);
 
         for s in 0..10u8 {
-            let t = t0 + Duration::from_secs(s.into());
-            assert!(ring.push(&packet(PID_VIDEO, true, 10 + s), t));
-            assert!(!ring.push(&packet(0x101, true, 50 + s), t)); // Audio-"Keyframes" teilen nicht
+            assert!(ring.push(&packet(PID_VIDEO, true, t0 + s as f64, 10 + s)));
+            assert!(!ring.push(&packet(0x101, true, 0.0, 50 + s))); // Audio-"Keyframes" teilen nicht
         }
+        assert_eq!(ring.buffered(), Duration::from_secs(3));
+        // Der letzte Keyframe ist noch unterwegs und fehlt deshalb.
+        assert_eq!(tags(&ring, 600), [1, 2, 16, 56, 17, 57, 18, 58]);
+        ring.push(&packet(PID_VIDEO, false, t0 + 9.5, 30));
         assert_eq!(tags(&ring, 600), [1, 2, 16, 56, 17, 57, 18, 58, 19, 59]);
         assert_eq!(tags(&ring, 1), [1, 2, 18, 58, 19, 59]);
-        assert_eq!(ring.buffered(), Duration::from_secs(3));
 
         // Neue Aufnahme: alter Inhalt bleibt bis zum ersten eigenen Keyframe.
         ring.begin();
-        let later = t0 + Duration::from_secs(60);
-        ring.push(&packet(0x101, true, 90), later);
+        ring.push(&packet(0x101, true, 0.0, 90));
         assert_eq!(tags(&ring, 1), [1, 2, 18, 58, 19, 59]);
-        ring.push(&packet(PID_VIDEO, true, 91), later);
+        ring.push(&packet(PID_VIDEO, true, 0.2, 91));
         assert_eq!(tags(&ring, 600), [1, 2, 91]);
     }
 }
