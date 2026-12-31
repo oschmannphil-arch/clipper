@@ -2,6 +2,7 @@
 use serde::Serialize;
 
 use crate::settings::Source;
+use crate::text::say;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize)]
 pub struct Rect {
@@ -58,10 +59,17 @@ impl PartialEq for Target {
     }
 }
 
+/// Ist das Spiel, das gerade aufgenommen wird, auch im Vordergrund?
+pub fn in_front(target: &Target) -> bool {
+    target.game.is_some() && platform::foreground().is_some_and(|w| target.pid.is_none_or(|pid| pid == w.pid))
+}
+
 /// Merkt sich das laufende Spiel, auch wenn gerade ein anderes Fenster vorne ist.
 #[derive(Default)]
 pub struct Watcher {
     game: Option<(Window, String)>,
+    /// Wie oft in Folge ein anderes Fenster den ganzen Bildschirm füllte.
+    covered: u32,
 }
 
 impl Watcher {
@@ -74,6 +82,10 @@ impl Watcher {
         }
         if let Some(front) = platform::foreground() {
             let fullscreen = platform::monitors().iter().any(|m| m.rect == front.rect);
+            // Beim Ausschneiden von Screenshots liegt kurz ein Fenster über allem. Das ist kein neues Spiel.
+            let other = fullscreen && self.game.as_ref().is_some_and(|(game, _)| game.pid != front.pid);
+            self.covered = if other { self.covered + 1 } else { 0 };
+            let fullscreen = fullscreen && (!other || self.covered > 8);
             if let Some(name) = crate::games::detect(&front.exe, &front.title, fullscreen, own) {
                 self.game = Some((front, name));
             }
@@ -135,7 +147,7 @@ fn window_target(window: &Window, game: Option<String>) -> Option<Target> {
 
 #[cfg(windows)]
 pub use platform::is_key_down;
-pub use platform::{BORDERLESS_WINDOW_CAPTURE, monitors, windows};
+pub use platform::{BORDERLESS_WINDOW_CAPTURE, monitors, refresh_rate, windows};
 
 #[cfg(windows)]
 #[allow(non_snake_case)]
@@ -145,7 +157,7 @@ mod platform {
 
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -155,7 +167,7 @@ mod platform {
     };
     use windows_sys::core::w;
 
-    use super::{Monitor, Rect, Window};
+    use super::{Monitor, Rect, Window, say};
 
     fn rect(r: RECT) -> Rect {
         Rect { x: r.left, y: r.top, w: (r.right - r.left).max(0) as u32, h: (r.bottom - r.top).max(0) as u32 }
@@ -190,7 +202,7 @@ mod platform {
                 if GetMonitorInfoW(handle, (&raw mut info).cast::<MONITORINFO>()) != 0 {
                     let r = rect(info.monitorInfo.rcMonitor);
                     list.push(Monitor {
-                        name: format!("Bildschirm {} ({} × {})", list.len() + 1, r.w, r.h),
+                        name: say!("Bildschirm {} ({} × {})", "Display {} ({} × {})", list.len() + 1, r.w, r.h),
                         rect: r,
                         primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
                         handle: handle as isize,
@@ -202,6 +214,19 @@ mod platform {
         let mut list: Vec<Monitor> = Vec::new();
         unsafe { EnumDisplayMonitors(null_mut(), std::ptr::null(), Some(add), &raw mut list as LPARAM) };
         list
+    }
+
+    /// Hertz, 0 wenn unbekannt. Fragt den Treiber, also nicht laufend aufrufen.
+    pub fn refresh_rate(monitor: &Monitor) -> u32 {
+        unsafe {
+            let mut info: MONITORINFOEXW = zeroed();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            let mut mode: DEVMODEW = zeroed();
+            mode.dmSize = size_of::<DEVMODEW>() as u16;
+            let ok = GetMonitorInfoW(monitor.handle as HMONITOR, (&raw mut info).cast::<MONITORINFO>()) != 0
+                && EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0;
+            if ok { mode.dmDisplayFrequency } else { 0 }
+        }
     }
 
     fn exe_of(pid: u32) -> String {
@@ -282,7 +307,7 @@ mod platform {
 #[cfg(not(windows))]
 #[allow(non_snake_case)]
 mod platform {
-    use super::{Monitor, Rect, Window};
+    use super::{Monitor, Rect, Window, say};
 
     pub fn BORDERLESS_WINDOW_CAPTURE() -> bool {
         true
@@ -294,13 +319,17 @@ mod platform {
         let size = output.lines().find_map(|l| l.trim().strip_prefix("dimensions:")?.split_whitespace().next());
         let size = size.and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
         size.map(|(w, h)| Monitor {
-            name: format!("Bildschirm ({w} × {h})"),
+            name: say!("Bildschirm ({w} × {h})", "Display ({w} × {h})"),
             rect: Rect { x: 0, y: 0, w, h },
             primary: true,
             handle: 0,
         })
         .into_iter()
         .collect()
+    }
+
+    pub fn refresh_rate(_: &Monitor) -> u32 {
+        60
     }
 
     pub fn windows() -> Vec<Window> {

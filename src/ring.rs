@@ -40,6 +40,13 @@ pub fn starts_picture(packet: &[u8; PACKET]) -> bool {
     u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff == PID_VIDEO && packet[1] & 0x40 != 0
 }
 
+/// Sagt anhand des Kopfes aus `Ring::header`, ob das Bild HEVC ist.
+pub fn is_hevc(header: &[u8]) -> bool {
+    let pmt = header.as_chunks::<PACKET>().0.iter().find(|p| u16::from_be_bytes([p[1], p[2]]) & 0x1fff == PID_PMT);
+    // Nach Paketkopf, Zeiger und Tabellenkopf kommen Programmangaben wechselnder Länge, dann der erste Stream.
+    pmt.is_some_and(|p| p.get(17 + (u16::from_be_bytes([p[15], p[16]]) & 0xfff) as usize) == Some(&0x24))
+}
+
 /// Zeitstempel aus dem PES-Kopf am Anfang eines Bildes.
 fn timestamp(packet: &[u8; PACKET]) -> Option<u64> {
     let start = if packet[3] & 0x20 != 0 { 5 + packet[4] as usize } else { 4 };

@@ -1,22 +1,57 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.1.0", changes: [
+    "Kein Dauerruckeln mehr: Stellte Windows während der Aufnahme die Uhr nach, hingen danach alle Clips.",
+    "clipper kann messen, was dein PC flüssig schafft, und schlägt Auflösung und Bildrate passend zum Monitor vor.",
+    "Oben steht, wie viele Bilder pro Sekunde wirklich ankommen. Ruckeln siehst du so sofort.",
+    "Alt+F7 verkleinert den letzten Clip auf unter 10 MB und legt ihn für Discord in die Zwischenablage.",
+    "Außerhalb von Spielen öffnet ein Klick auf die Einblendung den Clip gleich zum Bearbeiten.",
+    "Jedes Spiel kann eigene Werte für Auflösung, Bildrate, Qualität und Länge haben.",
+    "HEVC als Option: Puffer und Clips werden rund ein Drittel kleiner.",
+    "clipper gibt es jetzt auch auf Englisch, umstellen lässt es sich unter „Programm“.",
+    "Die Aufnahme läuft getrennt vom Rest des Programms. Eine langsame Festplatte kann sie nicht mehr anhalten.",
+  ], en: [
+    "No more constant stutter: when Windows adjusted the clock during a recording, every clip after that lagged.",
+    "clipper can measure what your PC records smoothly and suggests a resolution and frame rate to suit your monitor.",
+    "The top shows how many frames per second really arrive, so you notice stutter right away.",
+    "Alt+F7 shrinks the last clip to under 10 MB and puts it on the clipboard for Discord.",
+    "Outside of games, clicking the popup opens the clip for editing right away.",
+    "Every game can have its own resolution, frame rate, quality and length.",
+    "HEVC as an option: buffer and clips get about a third smaller.",
+    "clipper is now available in English. You can switch under “App”.",
+    "Recording runs separately from the rest of the app. A slow disk can no longer hold it up.",
+  ] },
   { version: "1.0.9", changes: [
     "Keine Standbilder mehr in Clips: Solange das Fenster offen war, hat clipper seine eigene Aufnahme immer wieder bis zu 0,7 Sekunden angehalten.",
+  ], en: [
+    "No more freezes in clips: while the window was open, clipper kept pausing its own recording for up to 0.7 seconds.",
   ] },
   { version: "1.0.8", changes: [
     "Flüssigere Clips vom ganzen Bildschirm: Windows meldet jetzt jedes neue Bild, statt dass clipper im ungenauen Takt nachsieht.",
     "Jede Clip-Taste kann ihren eigenen Ton haben: ganzer Ton, nur das Spiel oder Spiel und Mikrofon ohne Discord.",
     "Beim Öffnen des Fensters sucht clipper von selbst nach Updates.",
+  ], en: [
+    "Smoother clips of the whole screen: Windows now reports every new frame instead of clipper checking at an uneven pace.",
+    "Every clip key can have its own sound: all sound, only the game, or game and microphone without Discord.",
+    "clipper checks for updates on its own when you open the window.",
   ] },
   { version: "1.0.7", changes: [
     "Flüssigere Clips bei hohen Bildraten: clipper umgeht eine Bremse in Windows, die Bilder ausgelassen hat.",
     "ffmpeg bekommt Vorrang, wenn ein Spiel die CPU auslastet.",
     "Ein Hinweis erscheint, wenn die Aufnahme über die CPU läuft und die Einstellungen dafür zu hoch sind.",
+  ], en: [
+    "Smoother clips at high frame rates: clipper works around a limit in Windows that skipped frames.",
+    "ffmpeg gets priority when a game uses the whole CPU.",
+    "A notice appears when the CPU does the recording and the settings are too high for it.",
   ] },
   { version: "1.0.6", changes: [
     "„Was ist neu“ zeigt die Änderungen aller Versionen, bei einem Update schon vor dem Installieren.",
     "Updates legen keine Desktop-Verknüpfung mehr an. Beim ersten Installieren kannst du sie ankreuzen.",
     "Minimiert braucht clipper keinen Arbeitsspeicher mehr für die Oberfläche. Tasten und Aufnahme laufen weiter.",
+  ], en: [
+    "“What's new” shows the changes of all versions, and for an update before you install it.",
+    "Updates no longer create a desktop shortcut. You can tick it when installing for the first time.",
+    "When minimized, clipper no longer needs memory for its window. Keys and recording keep working.",
   ] },
   { version: "1.0.4", changes: [
     "Die Pufferlänge lässt sich einstellen, von 15 Sekunden bis 10 Minuten.",
@@ -24,12 +59,23 @@ export default [
     "Neue Clips erscheinen sofort, auch wenn beim Speichern die Einstellungen offen waren.",
     "Neue Versionen meldet eine Windows-Benachrichtigung.",
     "In den Einstellungen gehen keine Eingaben mehr verloren, wenn du schnell hintereinander etwas änderst.",
+  ], en: [
+    "The buffer length is adjustable, from 15 seconds to 10 minutes.",
+    "With noise suppression the microphone only opens when you speak. Typing and desk noise stay out.",
+    "New clips show up right away, even if the settings were open while saving.",
+    "A Windows notification announces new versions.",
+    "Settings no longer lose input when you change several things quickly.",
   ] },
   { version: "1.0.2", changes: [
     "Klicks in den Einstellungen gehen nicht mehr verloren.",
     "Klappt das Hochladen für einen Link nicht, steht der Grund im Protokoll.",
+  ], en: [
+    "Clicks in the settings no longer get lost.",
+    "If uploading for a link fails, the log says why.",
   ] },
   { version: "1.0.0", changes: [
     "Erste Version: Puffer, Aufnahme und Screenshots mit eigenen Tasten, Spielerkennung, getrennte Tonspuren, Bibliothek, Editor und Export unter 10 MB.",
+  ], en: [
+    "First version: buffer, recording and screenshots with your own keys, game detection, separate audio tracks, library, editor and export under 10 MB.",
   ] },
 ];

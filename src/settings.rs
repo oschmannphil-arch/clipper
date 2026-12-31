@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::text::say;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -29,6 +32,33 @@ pub enum Quality {
     Low,
     Medium,
     High,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Codec {
+    #[default]
+    H264,
+    /// Nur mit Grafikkarte. Kleiner bei gleicher Qualität, aber nicht jedes Programm spielt es ab.
+    Hevc,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Language {
+    #[default]
+    De,
+    En,
+}
+
+/// Abweichende Werte für ein einzelnes Spiel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub resolution: u32,
+    pub fps: u32,
+    pub quality: Quality,
+    /// Länge für die erste Clip-Taste.
+    pub seconds: u64,
 }
 
 /// Welcher Ton in den Clip kommt. Der Puffer enthält immer alle Spuren.
@@ -94,12 +124,17 @@ pub struct Settings {
     pub fps: u32,
     pub quality: Quality,
     pub encoder: Encoder,
+    pub codec: Codec,
     pub shortcuts: Vec<Shortcut>,
     /// Pufferlänge in Sekunden, 0 = so lang wie die längste Taste.
     pub buffer: u64,
     /// Leer = keine Taste.
     pub record_key: String,
     pub screenshot_key: String,
+    /// Verkleinert den letzten Clip für Discord und kopiert ihn.
+    pub share_key: String,
+    /// Schlüssel ist der Name des Spiels, wie er auch in der Bibliothek steht.
+    pub profiles: BTreeMap<String, Profile>,
     /// Programme, die der Nutzer selbst als Spiel eingetragen hat (Dateiname der .exe).
     pub games: Vec<String>,
     pub audio: Audio,
@@ -110,6 +145,9 @@ pub struct Settings {
     pub limit_gb: u32,
     pub autostart: bool,
     pub auto_update: bool,
+    /// Der Vorschlag für passende Werte wurde schon beantwortet.
+    pub tuned: bool,
+    pub language: Language,
 }
 
 impl Default for Settings {
@@ -120,6 +158,7 @@ impl Default for Settings {
             fps: 60,
             quality: Quality::Medium,
             encoder: Encoder::Auto,
+            codec: Codec::H264,
             shortcuts: vec![
                 Shortcut { keys: "F8".into(), seconds: 30, sound: Sound::All },
                 Shortcut { keys: "F9".into(), seconds: 60, sound: Sound::All },
@@ -127,6 +166,8 @@ impl Default for Settings {
             buffer: 0,
             record_key: "Alt+F9".into(),
             screenshot_key: "Alt+F8".into(),
+            share_key: "Alt+F7".into(),
+            profiles: BTreeMap::new(),
             games: Vec::new(),
             audio: Audio::default(),
             sound: true,
@@ -135,6 +176,8 @@ impl Default for Settings {
             limit_gb: 0,
             autostart: false,
             auto_update: true,
+            tuned: false,
+            language: Language::De,
         }
     }
 }
@@ -151,15 +194,42 @@ impl Settings {
         if self.buffer != 0 {
             self.buffer = self.buffer.clamp(5, 600);
         }
-        if self.resolution != 0 {
-            self.resolution = self.resolution.clamp(240, 4320);
+        let picture = |resolution: &mut u32, fps: &mut u32| {
+            if *resolution != 0 {
+                *resolution = (*resolution).clamp(240, 4320);
+            }
+            *fps = (*fps).clamp(10, 240);
+        };
+        picture(&mut self.resolution, &mut self.fps);
+        for profile in self.profiles.values_mut() {
+            picture(&mut profile.resolution, &mut profile.fps);
+            profile.seconds = profile.seconds.clamp(5, 600);
         }
-        self.fps = self.fps.clamp(10, 240);
         let audio = &mut self.audio;
         for volume in [&mut audio.game_volume, &mut audio.mic_volume, &mut audio.discord_volume] {
             *volume = if volume.is_finite() { volume.clamp(0.0, 2.0) } else { 1.0 };
         }
         self
+    }
+
+    /// Die Einstellungen, die gelten, während `game` läuft.
+    pub fn for_game(&self, game: Option<&str>) -> Settings {
+        let mut settings = self.clone();
+        if let Some(profile) = game.and_then(|g| self.profiles.get(g).or_else(|| self.profiles.get(&crate::clips::safe_name(g)))) {
+            settings.resolution = profile.resolution;
+            settings.fps = profile.fps;
+            settings.quality = profile.quality;
+            settings.shortcuts[0].seconds = profile.seconds;
+            if settings.buffer != 0 {
+                settings.buffer = settings.buffer.max(profile.seconds);
+            }
+        }
+        settings
+    }
+
+    /// Ändert sich davon etwas, muss die Aufnahme neu starten.
+    pub fn picture(&self) -> impl PartialEq + use<> {
+        (self.resolution, self.fps, self.quality, self.encoder, self.codec, self.audio.separate, self.audio.game_only)
     }
 
     /// So viel hält der Puffer. Ist er kürzer als eine Taste, wird deren Clip entsprechend kürzer.
@@ -173,11 +243,11 @@ impl Settings {
     /// Alle vergebenen Tasten, ohne leere.
     pub fn hotkeys(&self) -> Vec<&str> {
         let clips = self.shortcuts.iter().map(|s| &s.keys);
-        clips.chain([&self.record_key, &self.screenshot_key]).map(String::as_str).filter(|k| !k.is_empty()).collect()
+        clips.chain([&self.record_key, &self.screenshot_key, &self.share_key]).map(String::as_str).filter(|k| !k.is_empty()).collect()
     }
 
     /// Videobitrate in kbit/s für die Bildhöhe, die wirklich aufgenommen wird.
-    pub fn kbit(&self, height: u32) -> u32 {
+    pub fn kbit(&self, height: u32, codec: Codec) -> u32 {
         let [low, medium, high] = match height {
             0..=800 => [5_000, 9_000, 15_000],
             801..=1200 => [10_000, 18_000, 32_000],
@@ -190,17 +260,23 @@ impl Settings {
             Quality::High => high,
         };
         // Doppelt so viele Bilder brauchen nicht doppelt so viele Bits, weil sie sich ähnlicher sind.
-        (at_60 as f64 * (self.fps as f64 / 60.0).powf(0.6)) as u32
+        let saving = if codec == Codec::Hevc { 0.65 } else { 1.0 };
+        (at_60 as f64 * (self.fps as f64 / 60.0).powf(0.6) * saving) as u32
     }
 
     pub fn load(file: &Path) -> Self {
         let text = std::fs::read_to_string(file).unwrap_or_default();
-        serde_json::from_str::<Settings>(&text).unwrap_or_default().checked()
+        let mut settings = serde_json::from_str::<Settings>(&text).unwrap_or_default().checked();
+        // Die Taste kam erst später dazu und darf keine schon vergebene stören.
+        if settings.hotkeys().iter().filter(|k| **k == settings.share_key).count() > 1 {
+            settings.share_key.clear();
+        }
+        settings
     }
 
     pub fn save(&self, file: &Path) -> Result<(), String> {
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        write_atomic(file, &text).map_err(|e| format!("Einstellungen nicht gespeichert: {e}"))
+        write_atomic(file, &text).map_err(|e| say!("Einstellungen nicht gespeichert: {e}", "Settings not saved: {e}"))
     }
 }
 
@@ -223,11 +299,13 @@ mod tests {
             .unwrap();
         let s = Settings::load(&file);
         assert_eq!((s.buffer_seconds(), s.fps, s.audio.mic_volume, s.audio.separate), (600, 10, 2.0, true));
-        assert_eq!(s.hotkeys(), ["F7", "Alt+F9", "Alt+F8"]);
+        assert_eq!(s.hotkeys(), ["F7", "Alt+F9", "Alt+F8", "Alt+F7"]);
         assert_eq!(Settings { buffer: 30, ..s.clone() }.checked().buffer_seconds(), 30);
         assert_eq!(Settings { buffer: 9999, ..s.clone() }.checked().buffer_seconds(), 600);
         s.save(&file).unwrap();
         assert_eq!(Settings::load(&file), s);
+        std::fs::write(&file, r#"{"shortcuts": [{"keys":"Alt+F7","seconds":30}]}"#).unwrap();
+        assert_eq!(Settings::load(&file).hotkeys(), ["Alt+F7", "Alt+F9", "Alt+F8"]);
         std::fs::write(&file, "kaputt").unwrap();
         assert_eq!(Settings::load(&file), Settings::default());
         std::fs::remove_file(&file).unwrap();
@@ -236,9 +314,26 @@ mod tests {
     #[test]
     fn bitrate_grows_with_size_rate_and_quality() {
         let mut s = Settings::default();
-        assert_eq!(s.kbit(1080), 18_000);
-        assert!(s.kbit(720) < s.kbit(1080) && s.kbit(1080) < s.kbit(2160));
+        let kbit = |s: &Settings, height| s.kbit(height, Codec::H264);
+        assert_eq!(kbit(&s, 1080), 18_000);
+        assert_eq!(s.kbit(1080, Codec::Hevc), 11_700);
+        assert!(kbit(&s, 720) < kbit(&s, 1080) && kbit(&s, 1080) < kbit(&s, 2160));
         s.fps = 120;
-        assert!((18_001..36_000).contains(&s.kbit(1080)));
+        assert!((18_001..36_000).contains(&kbit(&s, 1080)));
+    }
+
+    #[test]
+    fn game_profile_overrides_only_its_game() {
+        let mut s = Settings { buffer: 30, ..Settings::default() };
+        s.profiles.insert("Minecraft".into(), Profile { resolution: 720, fps: 30, quality: Quality::Low, seconds: 9999 });
+        let s = s.checked();
+        let game = s.for_game(Some("Minecraft"));
+        assert_eq!((game.resolution, game.fps, game.shortcuts[0].seconds, game.buffer_seconds()), (720, 30, 600, 600));
+        assert_eq!(game.shortcuts[1], s.shortcuts[1]);
+        assert!(game.picture() != s.picture());
+        // Die Auswahl kennt den Namen des Clip-Ordners.
+        assert_eq!(s.for_game(Some("Minecraft.")), game);
+        assert_eq!(s.for_game(Some("VALORANT")), s);
+        assert_eq!(s.for_game(None), s);
     }
 }

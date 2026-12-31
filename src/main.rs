@@ -11,6 +11,7 @@ mod ring;
 mod settings;
 mod share;
 mod sources;
+mod text;
 mod update;
 
 use std::path::{Path, PathBuf};
@@ -29,7 +30,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use clips::Kind;
 use recorder::{FinishedTape, Recorder, Status};
-use settings::{Encoder, Settings, Sound};
+use settings::{Encoder, Settings, Sound, Source};
+use text::{say, t};
 
 /// Startparameter beim Autostart: gleich in den Infobereich.
 const IN_TRAY: &str = "--tray";
@@ -40,13 +42,17 @@ struct App {
     log_file: PathBuf,
     /// Tasten, die ein anderes Programm schon belegt.
     taken: Mutex<Vec<String>>,
-    encoders: Mutex<Option<Vec<Encoder>>>,
+    hardware: Mutex<Option<capture::Hardware>>,
     /// Nur ein Speichervorgang gleichzeitig.
     saving: Mutex<()>,
     job: Mutex<Option<Arc<edit::Job>>>,
     update: Mutex<Option<update::Update>>,
     /// Im Editor liegt ungespeicherte Arbeit, dann wird das Fenster nur versteckt.
     editing: AtomicBool,
+    /// Bleibt während der Messung gesperrt, damit nie zwei zugleich laufen und sich verfälschen.
+    suggestion: Mutex<Option<Outcome<Suggestion>>>,
+    /// Clip, den die Oberfläche als Nächstes zum Bearbeiten öffnen soll.
+    open: Mutex<Option<String>>,
 }
 
 impl App {
@@ -67,39 +73,48 @@ struct View {
     buffer_seconds: u64,
     taping: Option<u64>,
     game: Option<String>,
+    /// Bilder pro Sekunde, die gerade wirklich ankommen.
+    rate: u32,
     settings: Settings,
+    /// Was davon gerade gilt, im Spiel also mit dessen eigenen Werten.
+    active: Settings,
     taken: Vec<String>,
     /// Bitrate in kbit/s inklusive Ton, für die Schätzung von Dateigröße und Speicherbedarf.
     kbit: u32,
     /// `None`, solange noch gesucht wird.
     encoders: Option<Vec<Encoder>>,
+    hevc: bool,
     update: Option<update::Update>,
     version: &'static str,
 }
 
 #[tauri::command(async)]
 fn state(app: State<App>) -> View {
-    let settings = app.settings();
+    let active = app.recorder.active();
     let status = app.recorder.status.lock().unwrap().clone();
-    let height = match status {
-        Status::Recording { height, .. } => height,
-        _ if settings.resolution > 0 => settings.resolution,
-        _ => 1080,
+    let (height, codec) = match status {
+        Status::Recording { height, codec, .. } => (height, codec),
+        _ if active.resolution > 0 => (active.resolution, active.codec),
+        _ => (1080, active.codec),
     };
-    let tracks = if settings.audio.separate { 4 } else { 1 };
+    let tracks = if active.audio.separate { 4 } else { 1 };
+    let hardware = app.hardware.lock().unwrap().clone();
     // Eigene Zeile: Im Ausdruck unten bliebe der Puffer gesperrt, bis alle Felder fertig sind.
     let buffered = app.recorder.ring.lock().unwrap().buffered().as_secs_f64();
     View {
         status,
         paused: app.recorder.paused(),
         buffered,
-        buffer_seconds: settings.buffer_seconds(),
+        buffer_seconds: active.buffer_seconds(),
         taping: app.recorder.taping_seconds(),
         game: app.recorder.game(),
-        kbit: settings.kbit(height) + tracks * 160,
-        settings,
+        rate: app.recorder.rate.load(Ordering::Relaxed),
+        kbit: active.kbit(height, codec) + tracks * 160,
+        settings: app.settings(),
+        active,
         taken: app.taken.lock().unwrap().clone(),
-        encoders: app.encoders.lock().unwrap().clone(),
+        hevc: hardware.as_ref().is_some_and(|h| h.hevc),
+        encoders: hardware.map(|h| h.encoders),
         update: app.update.lock().unwrap().clone(),
         version: env!("CARGO_PKG_VERSION"),
     }
@@ -111,16 +126,68 @@ struct Choices {
     windows: Vec<sources::Window>,
     outputs: Vec<String>,
     microphones: Vec<String>,
+    /// Spiele, von denen es schon Clips gibt.
+    games: Vec<String>,
 }
 
 #[tauri::command(async)]
-fn choices() -> Choices {
+fn choices(app: State<App>) -> Choices {
     let (outputs, microphones) = audio::devices();
     let mut windows = sources::windows();
     for window in &mut windows {
         window.exe = games::file_name(&window.exe).to_string();
     }
-    Choices { monitors: sources::monitors(), windows, outputs, microphones }
+    Choices { monitors: sources::monitors(), windows, outputs, microphones, games: clips::games(&app.settings().dir) }
+}
+
+#[derive(Clone, Serialize)]
+struct Suggestion {
+    resolution: u32,
+    fps: u32,
+    height: u32,
+    hz: u32,
+}
+
+/// Misst, was Monitor und Encoder hergeben. Lastet den Encoder ein paar Sekunden aus, also nie neben einem Spiel.
+/// Ohne `again` reicht das Ergebnis von vorhin, denn die Oberfläche fragt bei jedem Öffnen.
+#[tauri::command(async)]
+fn suggest(app: State<App>, again: bool) -> Outcome<Suggestion> {
+    let mut last = app.suggestion.lock().unwrap();
+    if let Some(found) = last.as_ref().filter(|_| !again) {
+        return found.clone();
+    }
+    let busy = || app.recorder.game().is_some() || app.recorder.taping_seconds().is_some();
+    let refusal = || Err(t("Beende zuerst das Spiel oder die Aufnahme.", "Close the game or stop the recording first.").into());
+    if busy() {
+        return refusal();
+    }
+    let status = app.recorder.status.lock().unwrap().clone();
+    let Status::Recording { encoder, codec, .. } = status else {
+        return Err(t("Dafür muss der Puffer laufen.", "The buffer has to be running for this.").into());
+    };
+    let monitors = sources::monitors();
+    let chosen = match app.settings().source {
+        Source::Monitor { index } => monitors.get(index),
+        _ => monitors.iter().find(|m| m.primary),
+    };
+    let monitor = chosen.or(monitors.first()).ok_or(t("Kein Bildschirm gefunden.", "No display found."))?;
+    let (rect, hz) = (monitor.rect, sources::refresh_rate(monitor));
+    let mut works = false;
+    let (resolution, fps) = capture::suggest(rect.h, hz, |height| {
+        let speed = capture::speed(encoder, codec, capture::output_size(rect, height), &busy);
+        capture::log(&format!("{encoder:?}/{codec:?} schafft {speed:.0} Bilder pro Sekunde bei {height}p"));
+        works |= speed > 0.0;
+        speed
+    });
+    if busy() {
+        return refusal();
+    }
+    let found = if works {
+        Ok(Suggestion { resolution, fps, height: rect.h, hz })
+    } else {
+        Err(t("Das Messen hat nicht geklappt.", "Measuring didn't work.").into())
+    };
+    last.insert(found).clone()
 }
 
 #[tauri::command(async)]
@@ -135,7 +202,7 @@ fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Outco
         let taken = register_hotkeys(&handle, &new);
         // Eine neue Taste, die nicht geht, ist ein Fehler. Eine alte darf weiter klemmen.
         if let Some(key) = taken.iter().find(|k| !before.contains(k)) {
-            let message = format!("{key} ist schon von einem anderen Programm belegt.");
+            let message = say!("{key} ist schon von einem anderen Programm belegt.", "Another program already uses {key}.");
             let _ = handle.global_shortcut().unregister_all();
             register_hotkeys(&handle, &old);
             return Err(message);
@@ -145,13 +212,20 @@ fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Outco
     if new.autostart != old.autostart {
         let launch = handle.autolaunch();
         let result = if new.autostart { launch.enable() } else { launch.disable() };
-        result.map_err(|e| format!("Autostart nicht geändert: {e}"))?;
+        result.map_err(|e| say!("Autostart nicht geändert: {e}", "Autostart not changed: {e}"))?;
     }
-    app.recorder.ring.lock().unwrap().set_keep(Duration::from_secs(new.buffer_seconds()));
+    let picture = app.recorder.active().picture();
     *app.recorder.settings.lock().unwrap() = new.clone();
-    let picture = |s: &Settings| (s.resolution, s.fps, s.quality, s.encoder, s.audio.separate, s.audio.game_only);
-    if picture(&new) != picture(&old) {
+    app.recorder.fit_buffer();
+    if picture != app.recorder.active().picture() {
         app.recorder.interrupt();
+    }
+    if new.language != old.language {
+        text::set(new.language);
+        if let Some(tray) = handle.tray_by_id(TRAY) {
+            let _ = tray.set_menu(tray_menu(&handle).ok());
+        }
+        refresh_tray(&handle);
     }
     let saved = new.save(&app.settings_file);
     if new.limit_gb != old.limit_gb || new.dir != old.dir {
@@ -163,9 +237,9 @@ fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Outco
 fn check_hotkeys(settings: &Settings) -> Outcome {
     let keys = settings.hotkeys();
     for (i, key) in keys.iter().enumerate() {
-        let parsed: Shortcut = key.parse().map_err(|_| format!("{key} lässt sich nicht als Taste verwenden."))?;
+        let parsed: Shortcut = key.parse().map_err(|_| say!("{key} lässt sich nicht als Taste verwenden.", "{key} can't be used as a shortcut."))?;
         if keys[..i].iter().any(|other| other.parse::<Shortcut>().is_ok_and(|o| o == parsed)) {
-            return Err(format!("{key} ist doppelt vergeben."));
+            return Err(say!("{key} ist doppelt vergeben.", "{key} is used twice."));
         }
     }
     Ok(())
@@ -179,7 +253,7 @@ fn register_hotkeys(handle: &AppHandle, settings: &Settings) -> Vec<String> {
 }
 
 fn on_hotkey(handle: &AppHandle, pressed: &Shortcut) {
-    let settings = handle.state::<App>().settings();
+    let settings = handle.state::<App>().recorder.active();
     let is = |keys: &str| keys.parse::<Shortcut>().is_ok_and(|s| s == *pressed);
     if let Some(shortcut) = settings.shortcuts.iter().find(|s| is(&s.keys)) {
         save(handle, shortcut.seconds, shortcut.sound);
@@ -187,6 +261,8 @@ fn on_hotkey(handle: &AppHandle, pressed: &Shortcut) {
         toggle_tape(handle);
     } else if is(&settings.screenshot_key) {
         take_screenshot(handle);
+    } else if is(&settings.share_key) {
+        share_last(handle);
     }
 }
 
@@ -198,15 +274,15 @@ fn set_paused(handle: AppHandle, app: State<App>, paused: bool) {
 
 #[tauri::command(async)]
 fn pick_folder(handle: AppHandle, app: State<App>) -> Option<PathBuf> {
-    let dialog = handle.dialog().file().set_title("Clip-Ordner wählen").set_directory(app.settings().dir);
+    let dialog = handle.dialog().file().set_title(t("Clip-Ordner wählen", "Choose clip folder")).set_directory(app.settings().dir);
     dialog.blocking_pick_folder()?.into_path().ok()
 }
 
 #[tauri::command(async)]
 fn pick_music(handle: AppHandle) -> Option<PathBuf> {
-    let dialog = handle.dialog().file().set_title("Musik wählen");
+    let dialog = handle.dialog().file().set_title(t("Musik wählen", "Choose music"));
     let types = ["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus"];
-    let path = dialog.add_filter("Musik", &types).blocking_pick_file()?.into_path().ok()?;
+    let path = dialog.add_filter(t("Musik", "Music"), &types).blocking_pick_file()?.into_path().ok()?;
     handle.asset_protocol_scope().allow_file(&path).ok()?;
     Some(path)
 }
@@ -216,7 +292,7 @@ fn allow_playback(handle: &AppHandle, dir: &Path) -> Outcome {
     std::fs::create_dir_all(dir)
         .map_err(|e| e.to_string())
         .and_then(|()| handle.asset_protocol_scope().allow_directory(dir, true).map_err(|e| e.to_string()))
-        .map_err(|e| format!("Der Ordner {} lässt sich nicht verwenden: {e}", dir.display()))
+        .map_err(|e| say!("Der Ordner {} lässt sich nicht verwenden: {e}", "The folder {} can't be used: {e}", dir.display()))
 }
 
 // ---------- Aufnehmen ----------
@@ -237,7 +313,14 @@ fn finish(handle: &AppHandle, kind: Kind, result: Outcome<String>, message: Stri
                 play_sound();
             }
             if settings.overlay {
-                overlay::show(&message);
+                // Im Spiel bleibt die Maus beim Spiel, sonst führt ein Klick zum Kürzen und Teilen.
+                if kind == Kind::Clip && !app.recorder.playing() {
+                    let (handle, id) = (handle.clone(), id.clone());
+                    let hint = t("Klick zum Bearbeiten", "Click to edit");
+                    overlay::show(&format!("{message}. {hint}"), Some(Box::new(move || open_editor(&handle, id))));
+                } else {
+                    overlay::show(&message, None);
+                }
             }
             let _ = handle.emit_to("main", "saved", Saved { id, kind, message });
             tidy(&settings);
@@ -248,10 +331,26 @@ fn finish(handle: &AppHandle, kind: Kind, result: Outcome<String>, message: Stri
 
 fn fail(handle: &AppHandle, message: &str) {
     capture::log(message);
-    if handle.state::<App>().settings().overlay {
-        overlay::show(message);
-    }
+    announce(handle, message);
     let _ = handle.emit_to("main", "failed", message);
+}
+
+fn announce(handle: &AppHandle, message: &str) {
+    if handle.state::<App>().settings().overlay {
+        overlay::show(message, None);
+    }
+}
+
+fn open_editor(handle: &AppHandle, id: String) {
+    *handle.state::<App>().open.lock().unwrap() = Some(id);
+    show_window(handle);
+    let _ = handle.emit_to("main", "open", ());
+}
+
+/// Die Oberfläche holt sich die Kennung ab, sobald sie so weit ist.
+#[tauri::command]
+fn take_open(app: State<App>) -> Option<String> {
+    app.open.lock().unwrap().take()
 }
 
 fn tidy(settings: &Settings) {
@@ -262,11 +361,15 @@ fn tidy(settings: &Settings) {
 
 fn length_name(seconds: u64) -> String {
     match (seconds / 60, seconds % 60) {
-        (0, s) => format!("{s} Sekunden"),
-        (1, 0) => "1 Minute".into(),
-        (m, 0) => format!("{m} Minuten"),
-        (m, s) => format!("{m}:{s:02} Minuten"),
+        (0, s) => say!("{s} Sekunden", "{s} seconds"),
+        (1, 0) => t("1 Minute", "1 minute").into(),
+        (m, 0) => say!("{m} Minuten", "{m} minutes"),
+        (m, s) => say!("{m}:{s:02} Minuten", "{m}:{s:02} minutes"),
     }
+}
+
+fn nothing_yet() -> String {
+    t("Es ist noch nichts aufgenommen.", "Nothing has been recorded yet.").into()
 }
 
 fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
@@ -283,10 +386,10 @@ fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
         // Ohne getrennte Spuren gibt es nur den ganzen Ton.
         let sound = if app.settings().audio.separate { sound } else { Sound::All };
         let _one_at_a_time = app.saving.lock().unwrap();
-        let result = snapshot.ok_or("Es ist noch nichts aufgenommen.".to_string()).and_then(|ts| {
+        let result = snapshot.ok_or_else(nothing_yet).and_then(|ts| {
             clips::add(&app.settings().dir, game.as_deref(), None, Kind::Clip, |out| clips::write_clip(&ts, sound, out))
         });
-        let message = format!("Clip gespeichert, {}", length_name(have.as_secs_f64().round() as u64));
+        let message = say!("Clip gespeichert, {}", "Clip saved, {}", length_name(have.as_secs_f64().round() as u64));
         finish(&handle, Kind::Clip, result, message);
     });
 }
@@ -297,11 +400,11 @@ fn take_screenshot(handle: &AppHandle) {
         let app = handle.state::<App>();
         let snapshot = app.recorder.ring.lock().unwrap().snapshot(Duration::from_secs(1));
         let game = app.recorder.game();
-        let result = snapshot.ok_or("Es ist noch nichts aufgenommen.".to_string()).and_then(|ts| {
+        let result = snapshot.ok_or_else(nothing_yet).and_then(|ts| {
             let write = |out: &Path| clips::write_screenshot(&ts, out);
             clips::add(&app.settings().dir, game.as_deref(), None, Kind::Screenshot, write)
         });
-        finish(&handle, Kind::Screenshot, result, "Screenshot gespeichert".into());
+        finish(&handle, Kind::Screenshot, result, t("Screenshot gespeichert", "Screenshot saved").into());
     });
 }
 
@@ -312,12 +415,11 @@ fn toggle_tape(handle: &AppHandle) {
         if app.recorder.taping_seconds().is_some() {
             match app.recorder.stop_tape() {
                 Some(tape) => store_tape(&handle, tape),
-                None => fail(&handle, "Die Aufnahme war zu kurz."),
+                None => fail(&handle, t("Die Aufnahme war zu kurz.", "The recording was too short.")),
             }
         } else {
             match app.recorder.start_tape(&app.settings().dir.join(clips::TAPES)) {
-                Ok(()) if app.settings().overlay => overlay::show("Aufnahme gestartet"),
-                Ok(()) => {}
+                Ok(()) => announce(&handle, t("Aufnahme gestartet", "Recording started")),
                 Err(message) => fail(&handle, &message),
             }
         }
@@ -328,7 +430,7 @@ fn toggle_tape(handle: &AppHandle) {
 fn store_tape(handle: &AppHandle, tape: FinishedTape) {
     let app = handle.state::<App>();
     let result = clips::add_tape(&app.settings().dir, &tape.path, tape.game.as_deref());
-    let message = format!("Aufnahme gespeichert, {}", length_name(tape.seconds));
+    let message = say!("Aufnahme gespeichert, {}", "Recording saved, {}", length_name(tape.seconds));
     finish(handle, Kind::Recording, result, message);
 }
 
@@ -394,12 +496,17 @@ fn clip_info(app: State<App>, id: String) -> Outcome<edit::Info> {
 
 /// Speichert das Projekt immer als neue Datei, die Originale bleiben unangetastet.
 #[tauri::command(async)]
-fn export(handle: AppHandle, app: State<App>, project: edit::Project) -> Outcome<String> {
+fn export(handle: AppHandle, project: edit::Project) -> Outcome<String> {
+    render(&handle, &project)
+}
+
+fn render(handle: &AppHandle, project: &edit::Project) -> Outcome<String> {
+    let app = handle.state::<App>();
     let job = Arc::new(edit::Job::default());
     {
         let mut slot = app.job.lock().unwrap();
         if slot.is_some() {
-            return Err("Es läuft schon ein Export.".into());
+            return Err(t("Es läuft schon ein Export.", "An export is already running.").into());
         }
         *slot = Some(job.clone());
     }
@@ -410,10 +517,50 @@ fn export(handle: AppHandle, app: State<App>, project: edit::Project) -> Outcome
     let progress = |p: f64| {
         let _ = handle.emit_to("main", "progress", p);
     };
-    let write = |out: &Path| edit::render(&project, find, out, &job, &progress);
+    let write = |out: &Path| edit::render(project, find, out, &job, &progress);
     let result = clips::add(&dir, game.as_deref(), Some(&project.title), Kind::Edit, write);
     *app.job.lock().unwrap() = None;
     result
+}
+
+/// Größer nimmt Discord ohne Abo nicht an.
+const DISCORD_MB: f64 = 10.0;
+
+/// Legt den letzten Clip so klein in die Zwischenablage, dass er sich direkt einfügen lässt.
+fn share_last(handle: &AppHandle) {
+    let handle = handle.clone();
+    std::thread::spawn(move || match small_copy(&handle) {
+        Ok(()) => {
+            let message = t("Clip kopiert, mit Strg + V einfügen", "Clip copied, paste it with Ctrl + V");
+            announce(&handle, message);
+            let _ = handle.emit_to("main", "shared", message);
+        }
+        Err(message) if message == "Abgebrochen" => {}
+        Err(message) => fail(&handle, &message),
+    });
+}
+
+fn small_copy(handle: &AppHandle) -> Outcome {
+    let app = handle.state::<App>();
+    drop(app.saving.lock().unwrap()); // Der letzte Clip wird vielleicht gerade noch geschrieben
+    let dir = app.settings().dir;
+    let last = clips::list(&dir).into_iter().find(|c| c.kind != Kind::Screenshot);
+    let clip = last.ok_or(t("Es gibt noch keinen Clip.", "There's no clip yet."))?;
+    let info = edit::info(&clip.path)?;
+    if clip.bytes as f64 <= DISCORD_MB * 1e6 && !info.hevc {
+        return share::copy_file(&clip.path);
+    }
+    announce(handle, t("Clip wird für Discord verkleinert", "Shrinking the clip for Discord"));
+    let project = edit::Project {
+        title: say!("{} klein", "{} small", clip.title),
+        segments: vec![edit::Segment { clip: clip.id, start: 0.0, end: info.seconds, speed: 1.0 }],
+        texts: Vec::new(),
+        music: None,
+        volumes: None,
+        max_mb: Some(DISCORD_MB),
+    };
+    let id = render(handle, &project)?;
+    share::copy_file(&clips::find(&dir, &id)?.path)
 }
 
 #[tauri::command]
@@ -446,10 +593,10 @@ fn check_update(app: State<App>) -> Outcome<Option<update::Update>> {
 
 #[tauri::command(async)]
 fn install_update(handle: AppHandle, app: State<App>) -> Outcome {
-    let update = app.update.lock().unwrap().clone().ok_or("Es gibt kein Update.")?;
+    let update = app.update.lock().unwrap().clone().ok_or(t("Es gibt kein Update.", "There's no update."))?;
     let file = update::download(&update)?;
     if app.recorder.taping_seconds().is_some() {
-        return Err("Beende zuerst die laufende Aufnahme.".into());
+        return Err(t("Beende zuerst die laufende Aufnahme.", "Stop the running recording first.").into());
     }
     app.recorder.shut_down();
     update::install(&file)?;
@@ -513,12 +660,22 @@ fn refresh_tray(handle: &AppHandle) {
     let taping = app.recorder.taping_seconds().is_some();
     let Some(tray) = handle.tray_by_id(TRAY) else { return };
     let (icon, tooltip) = match (recording, taping) {
-        (true, true) => (&include_bytes!("../icons/tray-rec.png")[..], "clipper: Aufnahme läuft"),
-        (true, false) => (&include_bytes!("../icons/icon.png")[..], "clipper: Puffer läuft"),
-        _ => (&include_bytes!("../icons/tray-off.png")[..], "clipper: Puffer aus"),
+        (true, true) => (&include_bytes!("../icons/tray-rec.png")[..], t("clipper: Aufnahme läuft", "clipper: recording")),
+        (true, false) => (&include_bytes!("../icons/icon.png")[..], t("clipper: Puffer läuft", "clipper: buffer on")),
+        _ => (&include_bytes!("../icons/tray-off.png")[..], t("clipper: Puffer aus", "clipper: buffer off")),
     };
     let _ = tray.set_icon(Image::from_bytes(icon).ok());
     let _ = tray.set_tooltip(Some(tooltip));
+}
+
+fn tray_menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let item = |id, text| MenuItem::with_id(handle, id, text, true, None::<&str>);
+    let open = item("open", t("Öffnen", "Open"))?;
+    let clip = item("clip", t("Clip speichern", "Save clip"))?;
+    let record = item("record", t("Aufnahme starten/beenden", "Start/stop recording"))?;
+    let pause = item("pause", t("Puffer an/aus", "Buffer on/off"))?;
+    let exit = item("quit", t("Beenden", "Quit"))?;
+    Menu::with_items(handle, &[&open, &clip, &record, &pause, &exit])
 }
 
 fn watch_tray(handle: &AppHandle) {
@@ -592,6 +749,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let settings_file = app.path().app_config_dir()?.join("settings.json");
     let settings = Settings::load(&settings_file);
+    text::set(settings.language);
     if let Err(e) = allow_playback(&handle, &settings.dir) {
         capture::log(&e);
     }
@@ -608,26 +766,23 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         settings_file,
         log_file,
         taken: Mutex::new(taken),
-        encoders: Mutex::new(None),
+        hardware: Mutex::new(None),
         saving: Mutex::new(()),
         job: Mutex::new(None),
         update: Mutex::new(None),
         editing: AtomicBool::new(false),
+        suggestion: Mutex::new(None),
+        open: Mutex::new(None),
     });
 
-    let open = MenuItem::with_id(app, "open", "Öffnen", true, None::<&str>)?;
-    let clip = MenuItem::with_id(app, "clip", "Clip speichern", true, None::<&str>)?;
-    let record = MenuItem::with_id(app, "record", "Aufnahme starten/beenden", true, None::<&str>)?;
-    let pause = MenuItem::with_id(app, "pause", "Puffer an/aus", true, None::<&str>)?;
-    let exit = MenuItem::with_id(app, "quit", "Beenden", true, None::<&str>)?;
     TrayIconBuilder::with_id(TRAY)
         .icon(app.default_window_icon().unwrap().clone())
-        .menu(&Menu::with_items(app, &[&open, &clip, &record, &pause, &exit])?)
+        .menu(&tray_menu(&handle)?)
         .show_menu_on_left_click(false)
         .on_menu_event(|handle, event| match event.id.as_ref() {
             "open" => show_window(handle),
             "clip" => {
-                let first = handle.state::<App>().settings().shortcuts[0].clone();
+                let first = handle.state::<App>().recorder.active().shortcuts[0].clone();
                 save(handle, first.seconds, first.sound);
             }
             "record" => toggle_tape(handle),
@@ -653,7 +808,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || clips::rescue_tapes(&dir));
     let h = handle.clone();
     std::thread::spawn(move || {
-        *h.state::<App>().encoders.lock().unwrap() = Some(capture::hardware_encoders());
+        let hardware = capture::hardware();
+        *h.state::<App>().hardware.lock().unwrap() = Some(hardware);
     });
     let h = handle.clone();
     std::thread::spawn(move || watch_tray(&h));
@@ -662,6 +818,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass};
+        // Wie ffmpeg: Kommt clipper neben einem Spiel zu spät dran, stockt der Ton und damit auch das Bild.
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
     tauri::Builder::default()
         // Muss das erste Plugin sein: Ein zweiter Start holt nur das laufende Fenster nach vorn.
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| show_window(handle)))
@@ -679,7 +841,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             state, choices, set_settings, set_paused, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
             rename_clip, describe_clip, delete_clips, show_clip, copy_clip, upload_clip, clip_info, export,
-            cancel_export, open_folder, open_log, check_update, install_update, set_editing
+            cancel_export, open_folder, open_log, check_update, install_update, set_editing, suggest, take_open
         ])
         .on_window_event(|window, event| {
             // Schließen heißt weiter aufnehmen. Beenden geht über das Tray-Menü.

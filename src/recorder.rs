@@ -3,23 +3,24 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
 use crate::audio::Hub;
 use crate::capture::{self, DetectError};
 use crate::ring::{PACKET, Ring, starts_picture};
-use crate::settings::{Encoder, Settings, Source};
-use crate::sources::{Grab, Target, Watcher};
+use crate::settings::{Codec, Encoder, Settings, Source};
+use crate::sources::{self, Grab, Target, Watcher};
+use crate::text::t;
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     Starting,
-    Recording { encoder: Encoder, width: u32, height: u32 },
+    Recording { encoder: Encoder, codec: Codec, width: u32, height: u32 },
     /// Kein Spiel gestartet, oder das Fenster ist minimiert.
     Waiting,
     Paused,
@@ -47,6 +48,8 @@ pub struct Recorder {
     pub settings: Arc<Mutex<Settings>>,
     pub status: Mutex<Status>,
     pub ring: Mutex<Ring>,
+    /// Bilder pro Sekunde, die gerade wirklich ankommen.
+    pub rate: AtomicU32,
     paused: AtomicBool,
     target: Mutex<Option<Target>>,
     /// Zählt hoch, sobald die laufende Aufnahme nicht mehr zu Ziel oder Einstellungen passt.
@@ -65,6 +68,7 @@ impl Recorder {
             ring: Mutex::new(Ring::new(Duration::from_secs(settings.buffer_seconds()))),
             settings: Arc::new(Mutex::new(settings)),
             status: Mutex::new(Status::Starting),
+            rate: AtomicU32::new(0),
             paused: AtomicBool::new(false),
             target: Mutex::new(None),
             epoch: AtomicU64::new(0),
@@ -77,6 +81,23 @@ impl Recorder {
 
     pub fn game(&self) -> Option<String> {
         self.target.lock().unwrap().as_ref()?.game.clone()
+    }
+
+    /// Die Einstellungen, die gerade gelten, samt denen für das laufende Spiel.
+    pub fn active(&self) -> Settings {
+        let game = self.game();
+        self.settings.lock().unwrap().for_game(game.as_deref())
+    }
+
+    /// Der Puffer hält je nach Spiel verschieden viel.
+    pub fn fit_buffer(&self) {
+        let keep = Duration::from_secs(self.active().buffer_seconds());
+        self.ring.lock().unwrap().set_keep(keep);
+    }
+
+    pub fn playing(&self) -> bool {
+        let target = self.target.lock().unwrap().clone();
+        target.is_some_and(|target| sources::in_front(&target))
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -113,7 +134,7 @@ impl Recorder {
 
     pub fn start_tape(&self, dir: &Path) -> Result<(), String> {
         if !matches!(*self.status.lock().unwrap(), Status::Recording { .. }) {
-            return Err("Gerade wird nichts aufgenommen.".into());
+            return Err(t("Gerade wird nichts aufgenommen.", "Nothing is being recorded right now.").into());
         }
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join(format!("{}{TAPE_SUFFIX}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")));
@@ -148,14 +169,15 @@ impl Recorder {
     pub fn watch(&self) {
         let mut watcher = Watcher::default();
         let mut before = None;
-        let mut last_turn = Instant::now();
+        let (mut last_turn, mut last_clock) = (Instant::now(), SystemTime::now());
         loop {
-            // Der PC hat geschlafen: Bild und Ton hätten jetzt eine riesige Lücke.
-            if last_turn.elapsed() > Duration::from_secs(10) {
-                capture::log("Aufgewacht, Aufnahme startet neu");
+            // Der PC hat geschlafen: Bild und Ton hätten jetzt eine riesige Lücke. Geht die Uhr zurück, käme
+            // nichts mehr, bis sie den alten Stand wieder erreicht.
+            if last_turn.elapsed() > Duration::from_secs(10) || SystemTime::now() < last_clock {
+                capture::log("Aufgewacht oder Uhr zurückgestellt, Aufnahme startet neu");
                 self.interrupt();
             }
-            last_turn = Instant::now();
+            (last_turn, last_clock) = (Instant::now(), SystemTime::now());
             let stuck = self.last_picture.lock().unwrap().is_some_and(|t| t.elapsed() > Duration::from_secs(6));
             if stuck && let Some(child) = self.child.lock().unwrap().as_mut() {
                 capture::log("Es kommen keine Bilder mehr");
@@ -175,14 +197,22 @@ impl Recorder {
             if stable && self.retarget(now) {
                 self.interrupt();
             }
+            self.fit_buffer();
             std::thread::sleep(Duration::from_millis(700));
         }
     }
 
     /// Übernimmt das neue Ziel. `true` heißt, die Aufnahme muss dafür neu starten.
     fn retarget(&self, now: Option<Target>) -> bool {
+        // Vorher fragen: Beim Schreiben auf eine langsame Festplatte wartet das, und auf `target` warten die Tasten.
+        let taping = self.taping_seconds().is_some();
         let mut target = self.target.lock().unwrap();
-        if *target == now {
+        let game = |target: &Option<Target>| target.as_ref().and_then(|t| t.game.clone());
+        let same_picture = game(&target) == game(&now) || {
+            let settings = self.settings.lock().unwrap();
+            settings.for_game(game(&target).as_deref()).picture() == settings.for_game(game(&now).as_deref()).picture()
+        };
+        if *target == now && same_picture {
             if let (Some(old), Some(new)) = (target.as_mut(), now) {
                 old.game = new.game;
             }
@@ -191,7 +221,7 @@ impl Recorder {
         // Ist das Fenster zu, käme sonst nur noch Ton ohne Bild.
         let window = target.as_ref().map(|t| &t.grab).filter(|g| matches!(g, Grab::Window { .. }));
         let gone = now.as_ref().is_none_or(|new| window.is_some_and(|old| *old != new.grab));
-        let restart = self.tape.lock().unwrap().is_none() || gone;
+        let restart = !taping || gone;
         if restart {
             *target = now;
         }
@@ -201,6 +231,7 @@ impl Recorder {
     /// Nimmt auf, solange das Programm lebt. Läuft in einem eigenen Thread.
     pub fn run(&self) {
         let mut known = Vec::new();
+        let mut wish = None;
         loop {
             if self.paused() {
                 self.ring.lock().unwrap().clear();
@@ -209,7 +240,7 @@ impl Recorder {
                 continue;
             }
             let epoch = self.epoch.load(Ordering::Relaxed);
-            let settings = self.settings.lock().unwrap().clone();
+            let settings = self.active();
             let Some(target) = self.target.lock().unwrap().clone() else {
                 let waits = matches!(settings.source, Source::Game | Source::Window { .. } | Source::Auto);
                 self.set(if waits { Status::Waiting } else { Status::Starting });
@@ -217,17 +248,22 @@ impl Recorder {
                 continue;
             };
             self.set(Status::Starting);
+            // Was mit dem vorigen Encoder ging, soll den neu gewählten nicht verdecken.
+            if wish.replace((settings.encoder, settings.codec)) != Some((settings.encoder, settings.codec)) {
+                known.clear();
+            }
             match capture::detect(&settings, &target, &mut known, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
                 Ok(video) => {
                     let result = self.record(&video, &settings, &target, epoch);
                     *self.last_picture.lock().unwrap() = None;
+                    self.rate.store(0, Ordering::Relaxed);
                     self.child.lock().unwrap().take().map(|mut c| c.kill().and_then(|()| c.wait()));
                     if let Some(tape) = self.stop_tape() {
                         (self.on_tape_cut)(tape);
                     }
                     if self.epoch.load(Ordering::Relaxed) == epoch {
                         capture::log(&format!("Aufnahme unterbrochen: {result:?}"));
-                        self.set(Status::Failed { message: "Die Aufnahme wurde unterbrochen und startet neu.".into() });
+                        self.set(Status::Failed { message: t("Die Aufnahme wurde unterbrochen und startet neu.", "The recording was interrupted and is restarting.").into() });
                         self.wait(epoch, Duration::from_secs(2));
                     }
                 }
@@ -238,7 +274,7 @@ impl Recorder {
                 // Während der Suche hat sich etwas geändert, also mit dem neuen Stand von vorn.
                 Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => {}
                 Err(DetectError::NothingWorks) => {
-                    self.set(Status::Failed { message: "Der Bildschirm lässt sich gerade nicht aufnehmen.".into() });
+                    self.set(Status::Failed { message: t("Der Bildschirm lässt sich gerade nicht aufnehmen.", "The screen can't be recorded right now.").into() });
                     self.wait(epoch, Duration::from_secs(5));
                 }
             }
@@ -256,6 +292,7 @@ impl Recorder {
         picture();
         let mut running = false;
         let (mut frames, mut since) = (0, Instant::now());
+        let (mut recent, mut tick) = (0, Instant::now());
         capture::read_packets(out, |packet| {
             if self.epoch.load(Ordering::Relaxed) != epoch {
                 return false;
@@ -263,6 +300,11 @@ impl Recorder {
             if starts_picture(packet) {
                 picture();
                 frames += 1;
+                recent += 1;
+            }
+            if tick.elapsed() > Duration::from_secs(2) {
+                self.rate.store((recent as f64 / tick.elapsed().as_secs_f64()).round() as u32, Ordering::Relaxed);
+                (recent, tick) = (0, Instant::now());
             }
             if since.elapsed() > Duration::from_secs(60) {
                 capture::log(&format!("{:.0} von {} Bildern pro Sekunde", frames as f64 / since.elapsed().as_secs_f64(), settings.fps));
@@ -275,7 +317,7 @@ impl Recorder {
             };
             if keyframe && !running {
                 running = true;
-                self.set(Status::Recording { encoder: video.encoder, width, height });
+                self.set(Status::Recording { encoder: video.encoder, codec: video.codec, width, height });
             }
             self.write_tape(packet, keyframe, &header);
             true

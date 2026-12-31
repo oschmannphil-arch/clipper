@@ -18,6 +18,7 @@ Der Installer ist nicht signiert. Zeigt Windows „Der Computer wurde durch Wind
 | F9 | letzte 60 Sekunden speichern |
 | Alt + F8 | Screenshot |
 | Alt + F9 | Aufnahme starten und beenden |
+| Alt + F7 | letzten Clip auf unter 10 MB verkleinern und für Discord kopieren |
 
 Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Schließt oder
 minimierst du das Fenster, läuft clipper ohne Oberfläche weiter und braucht weniger Arbeitsspeicher. Öffnen
@@ -28,6 +29,10 @@ und beenden kannst du es dann über das Symbol im Infobereich.
 - Clips liegen in `Videos\Clips`, ein Ordner pro Spiel.
 - Spiele erkennt clipper am Installationsordner (Steam, Epic, Riot und andere) oder daran, dass sie den
   ganzen Bildschirm füllen. Fehlt eins, trag die Programmdatei unter „Eigene Spiele“ ein.
+- Unter „Spiele“ kann jedes Spiel eigene Werte für Auflösung, Bildrate, Qualität und Länge bekommen.
+- Beim ersten Öffnen misst clipper ein paar Sekunden, was der PC schafft, und schlägt passende Werte vor. Neben
+  einem Spiel misst es nie.
+- HEVC macht Puffer und Clips kleiner, braucht aber eine passende Grafikkarte, und nicht jedes Programm spielt es ab.
 - Getrennte Tonspuren für Spiel und Discord brauchen Windows 10 ab Version 2004.
 - Mit Speicherlimit löscht clipper die ältesten eigenen Clips endgültig. Favoriten und fremde Dateien bleiben und
   zählen nicht mit.
@@ -57,6 +62,7 @@ Linux dient nur zum Entwickeln (X11, PulseAudio, `x11-utils`, `libwebkit2gtk-4.1
 - `src/ring.rs`: Puffer im Arbeitsspeicher
 - `src/clips.rs`: Bibliothek und Speicherlimit
 - `src/edit.rs`, `src/share.rs`: Bearbeiten, Exportieren und Teilen
+- `src/text.rs`, `ui/en.js`: deutsche und englische Texte. `node tests/i18n.mjs` prüft, dass keiner fehlt
 - `src/overlay.rs`: Einblendung über dem Spiel, ein natives Windows-Fenster
 - `src/update.rs`: Updates über GitHub Releases
 - `tests/e2e.mjs`: bedient die installierte App auf einem Windows-Rechner

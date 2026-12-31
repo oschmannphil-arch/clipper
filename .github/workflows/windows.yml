@@ -36,6 +36,7 @@ jobs:
           Copy-Item $ffmpeg.FullName redist/ffmpeg.exe
           Copy-Item $license.FullName redist/ffmpeg-LICENSE.txt
 
+      - run: node tests/i18n.mjs
       - run: cargo test --release
       - name: Alte Version für den Update-Test bauen
         if: github.event_name == 'workflow_dispatch'

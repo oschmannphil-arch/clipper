@@ -5,7 +5,7 @@ use std::io::Write;
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::settings::{Audio, Settings};
 
@@ -113,7 +113,7 @@ impl Drop for Hub {
 
 impl Hub {
     /// `start` ist der Nullpunkt der Aufnahme, auf den sich auch die Zeitstempel der Bilder beziehen.
-    pub fn start(start: Instant, pid: Option<u32>, settings: &Arc<Mutex<Settings>>, pipe: ChildStdin) -> Hub {
+    pub fn start(start: SystemTime, pid: Option<u32>, settings: &Arc<Mutex<Settings>>, pipe: ChildStdin) -> Hub {
         let stop = Arc::new(AtomicBool::new(false));
         let queues = [Slot::Game, Slot::Mic, Slot::Discord].map(|slot| {
             let queue = Arc::new(Mutex::new(Queue::default()));
@@ -131,7 +131,7 @@ impl Hub {
 /// ist damit zugleich die Uhrzeit, auch wenn ffmpeg eine Weile nichts abnimmt.
 fn feed(
     mut pipe: ChildStdin,
-    start: Instant,
+    start: SystemTime,
     queues: &[Arc<Mutex<Queue>>; 3],
     settings: &Mutex<Settings>,
     stop: &AtomicBool,
@@ -141,7 +141,7 @@ fn feed(
     }
     let mut written = 0;
     while !stop.load(Ordering::Relaxed) {
-        let behind = (start.elapsed().as_secs_f64() * RATE as f64) as usize - written;
+        let behind = ((start.elapsed().unwrap_or_default().as_secs_f64() * RATE as f64) as usize).saturating_sub(written);
         if behind < RATE / 100 {
             std::thread::sleep(Duration::from_millis(10));
             continue;

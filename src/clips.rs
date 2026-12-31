@@ -1,7 +1,7 @@
 //! Die Bibliothek: ein Ordner pro Spiel, dazu eine kleine Datei für Favoriten und Tags.
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -10,8 +10,9 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{ffmpeg, log};
-use crate::ring::Chunk;
+use crate::ring::{Chunk, PACKET, is_hevc};
 use crate::settings::{Sound, write_atomic};
+use crate::text::{english, say, t};
 
 const DESKTOP: &str = "Desktop";
 /// Rohdateien laufender Aufnahmen. Ordner mit Punkt am Anfang zeigt die Bibliothek nicht.
@@ -56,7 +57,7 @@ fn change_index<T>(dir: &Path, change: impl FnOnce(&mut Index) -> T) -> Result<T
     let mut index = read_index(dir);
     let out = change(&mut index);
     let text = serde_json::to_string_pretty(&index).map_err(|e| e.to_string())?;
-    write_atomic(&index_file(dir), &text).map_err(|e| format!("Bibliothek nicht gespeichert: {e}"))?;
+    write_atomic(&index_file(dir), &text).map_err(|e| say!("Bibliothek nicht gespeichert: {e}", "Library not saved: {e}"))?;
     Ok(out)
 }
 
@@ -65,7 +66,7 @@ pub struct Clip {
     /// Pfad innerhalb des Clip-Ordners, immer mit `/`.
     pub id: String,
     pub path: PathBuf,
-    title: String,
+    pub title: String,
     game: String,
     pub kind: Kind,
     pub favorite: bool,
@@ -126,9 +127,15 @@ fn collect(dir: &Path, game: Option<&str>, index: &Index, clips: &mut Vec<Clip>)
     }
 }
 
+/// Spiele, von denen es Clips gibt.
+pub fn games(dir: &Path) -> Vec<String> {
+    let games: std::collections::BTreeSet<String> = list(dir).into_iter().map(|c| c.game).filter(|g| g != DESKTOP).collect();
+    games.into_iter().collect()
+}
+
 /// Löst eine Kennung aus der Oberfläche auf, ohne aus dem Clip-Ordner auszubrechen.
 pub fn find(dir: &Path, id: &str) -> Result<Clip, String> {
-    list(dir).into_iter().find(|c| c.id == id).ok_or("Diesen Clip gibt es nicht mehr.".into())
+    list(dir).into_iter().find(|c| c.id == id).ok_or(t("Diesen Clip gibt es nicht mehr.", "This clip no longer exists.").into())
 }
 
 /// Macht aus beliebigem Text einen Dateinamen, den Windows annimmt.
@@ -195,7 +202,7 @@ pub fn rename(dir: &Path, id: &str, title: &str) -> Result<String, String> {
     let clip = find(dir, id)?;
     let title = safe_name(title);
     if title.is_empty() {
-        return Err("Der Name darf nicht leer sein.".into());
+        return Err(t("Der Name darf nicht leer sein.", "The name can't be empty.").into());
     }
     if title == clip.title {
         return Ok(id.to_string());
@@ -209,7 +216,7 @@ pub fn rename(dir: &Path, id: &str, title: &str) -> Result<String, String> {
         } else {
             free_path(folder, &title, extension)
         };
-        std::fs::rename(&clip.path, &path).map_err(|e| format!("Nicht umbenannt: {e}"))?;
+        std::fs::rename(&clip.path, &path).map_err(|e| say!("Nicht umbenannt: {e}", "Not renamed: {e}"))?;
         let new = id_of(dir, &path);
         if let Some(meta) = index.remove(id) {
             index.insert(new.clone(), meta);
@@ -232,7 +239,7 @@ pub fn describe(dir: &Path, id: &str, favorite: bool, tags: Vec<String>) -> Resu
 
 pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
     let clip = find(dir, id)?;
-    trash::delete(&clip.path).map_err(|e| format!("Clip nicht gelöscht: {e}"))?;
+    trash::delete(&clip.path).map_err(|e| say!("Clip nicht gelöscht: {e}", "Clip not deleted: {e}"))?;
     change_index(dir, |index| index.remove(id)).map(drop)
 }
 
@@ -263,10 +270,12 @@ pub fn enforce_limit(dir: &Path, limit: u64) -> usize {
     count
 }
 
-const TRACKS: [&str; 4] = ["Mix", "Spiel", "Mikrofon", "Discord"];
+fn track_names() -> [&'static str; 4] {
+    if english() { ["Mix", "Game", "Microphone", "Discord"] } else { ["Mix", "Spiel", "Mikrofon", "Discord"] }
+}
 
 /// Verpackt einen TS-Strom als MP4, das Bild wird nie neu kodiert.
-fn remux(input: &OsStr, sound: Sound, out: &Path) -> std::process::Command {
+fn remux(input: &OsStr, sound: Sound, hevc: bool, out: &Path) -> std::process::Command {
     let mut cmd = ffmpeg("-y -f mpegts -i");
     cmd.arg(input).args(["-c", "copy", "-movflags", "+faststart"]);
     cmd.args(match sound {
@@ -274,7 +283,11 @@ fn remux(input: &OsStr, sound: Sound, out: &Path) -> std::process::Command {
         Sound::Game => "-map 0:v -map 0:a:1",
         Sound::Voice => "-map 0:v -filter_complex [0:a:1][0:a:2]amix=normalize=0 -c:a aac -b:a 160k",
     }.split(' '));
-    let tracks: &[&str] = if sound == Sound::Game { &TRACKS[1..2] } else { &TRACKS };
+    if hevc {
+        cmd.args(["-tag:v", "hvc1"]); // Mit ffmpegs Vorgabe spielen Apple-Geräte die Datei nicht ab
+    }
+    let names = track_names();
+    let tracks = if sound == Sound::Game { &names[1..2] } else { &names };
     for (i, name) in tracks.iter().enumerate() {
         cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("handler_name={name}"));
         cmd.arg(format!("-disposition:a:{i}")).arg(if i == 0 { "default" } else { "0" });
@@ -283,22 +296,27 @@ fn remux(input: &OsStr, sound: Sound, out: &Path) -> std::process::Command {
     cmd
 }
 
-const WRITE_FAILED: &str = "Die Datei ließ sich nicht schreiben. Ist der Datenträger voll?";
+fn write_failed() -> String {
+    t("Die Datei ließ sich nicht schreiben. Ist der Datenträger voll?", "The file couldn't be written. Is the disk full?").into()
+}
 
 pub fn write_clip(ts: &[Chunk], sound: Sound, out: &Path) -> Result<(), String> {
-    let mut child = remux(OsStr::new("pipe:0"), sound, out).stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let hevc = ts.first().is_some_and(|header| is_hevc(header));
+    let mut child = remux(OsStr::new("pipe:0"), sound, hevc, out).stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().unwrap();
     let written = ts.iter().try_for_each(|chunk| stdin.write_all(chunk));
     drop(stdin);
     let status = child.wait().map_err(|e| e.to_string())?;
-    (status.success() && written.is_ok()).then_some(()).ok_or(WRITE_FAILED.into())
+    (status.success() && written.is_ok()).then_some(()).ok_or_else(write_failed)
 }
 
 /// Wandelt eine fertige Aufnahme um. Die Rohdatei verschwindet erst, wenn das geklappt hat.
 pub fn add_tape(dir: &Path, tape: &Path, game: Option<&str>) -> Result<String, String> {
+    let mut header = [0; 2 * PACKET];
+    let hevc = std::fs::File::open(tape).and_then(|mut f| f.read_exact(&mut header)).is_ok() && is_hevc(&header);
     let id = add(dir, game, None, Kind::Recording, |out| {
-        let status = remux(tape.as_os_str(), Sound::All, out).status().map_err(|e| e.to_string())?;
-        status.success().then_some(()).ok_or(WRITE_FAILED.into())
+        let status = remux(tape.as_os_str(), Sound::All, hevc, out).status().map_err(|e| e.to_string())?;
+        status.success().then_some(()).ok_or_else(write_failed)
     })?;
     let _ = std::fs::remove_file(tape);
     Ok(id)
@@ -331,7 +349,7 @@ pub fn write_screenshot(ts: &[Chunk], out: &Path) -> Result<(), String> {
         cmd.arg(out).status().is_ok_and(|s| s.success()) && out.metadata().is_ok_and(|m| m.len() > 0)
     });
     let _ = std::fs::remove_file(&temp);
-    result.then_some(()).ok_or(WRITE_FAILED.into())
+    result.then_some(()).ok_or_else(write_failed)
 }
 
 #[cfg(test)]

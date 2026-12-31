@@ -6,7 +6,8 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::capture::{command, ffmpeg, log};
+use crate::capture::{background, command, ffmpeg, log};
+use crate::text::t;
 
 const FONT: &[u8] = include_bytes!("../assets/font.ttf");
 
@@ -63,10 +64,10 @@ impl Project {
     fn check(&self) -> Result<(), String> {
         let ok = |s: &Segment| s.start >= 0.0 && s.end - s.start >= 0.05 && (0.1..=8.0).contains(&s.speed);
         if self.segments.is_empty() || !self.segments.iter().all(ok) {
-            return Err("Das Projekt enthält keinen brauchbaren Abschnitt.".into());
+            return Err(t("Das Projekt enthält keinen brauchbaren Abschnitt.", "The project has no usable section.").into());
         }
         if self.max_mb.is_some_and(|mb| !(1.0..=10_000.0).contains(&mb)) {
-            return Err("Die Zielgröße muss mindestens 1 MB sein.".into());
+            return Err(t("Die Zielgröße muss mindestens 1 MB sein.", "The target size must be at least 1 MB.").into());
         }
         Ok(())
     }
@@ -79,13 +80,14 @@ pub struct Info {
     pub height: u32,
     pub fps: f64,
     pub audio_tracks: usize,
+    pub hevc: bool,
 }
 
 /// Fragt ffmpeg nach den Eckdaten einer Datei. So braucht der Installer kein ffprobe.
 pub fn info(path: &Path) -> Result<Info, String> {
     let output = command("ffmpeg").args(["-hide_banner", "-i"]).arg(path).output().map_err(|e| e.to_string())?;
     let info = parse_info(&String::from_utf8_lossy(&output.stderr));
-    if info.width == 0 { Err("Diese Datei enthält kein lesbares Video.".into()) } else { Ok(info) }
+    if info.width == 0 { Err(t("Diese Datei enthält kein lesbares Video.", "This file has no readable video.").into()) } else { Ok(info) }
 }
 
 fn parse_info(text: &str) -> Info {
@@ -97,6 +99,7 @@ fn parse_info(text: &str) -> Info {
         } else if line.starts_with("Stream #") && line.contains(": Audio: ") {
             info.audio_tracks += 1;
         } else if line.starts_with("Stream #") && line.contains(": Video: ") && info.width == 0 {
+            info.hevc = line.contains(": Video: hevc");
             for part in line.split([',', ' ']).filter(|p| !p.is_empty()) {
                 if let Some((w, h)) = part.split_once('x')
                     && let (Ok(w), Ok(h)) = (w.parse(), h.parse())
@@ -186,7 +189,7 @@ fn budget(max_mb: f64, seconds: f64, height: u32) -> Result<(u32, u32, u32), Str
     let audio = if total > 1500.0 { 128 } else { 64 };
     let video = total - audio as f64;
     if video < 100.0 {
-        return Err("Der Clip ist zu lang für diese Größe. Kürze ihn oder wähle eine höhere Grenze.".into());
+        return Err(t("Der Clip ist zu lang für diese Größe. Kürze ihn oder wähle eine höhere Grenze.", "The clip is too long for this size. Trim it or pick a higher limit.").into());
     }
     let limit = match video as u32 {
         0..=700 => 360,
@@ -239,7 +242,7 @@ impl Job {
         } else if status.success() {
             Ok(())
         } else {
-            Err("Das Video ließ sich nicht erstellen. Einzelheiten stehen im Protokoll.".into())
+            Err(t("Das Video ließ sich nicht erstellen. Einzelheiten stehen im Protokoll.", "The video couldn't be created. See the log for details.").into())
         }
     }
 }
@@ -268,6 +271,7 @@ pub fn render(
         }
         let base = |size: (u32, u32), fps: f64| {
             let mut cmd = ffmpeg("-y");
+            background(&mut cmd);
             cmd.current_dir(&work);
             for (segment, path) in project.segments.iter().zip(&paths) {
                 cmd.args(["-ss", &format!("{:.6}", segment.start), "-t", &format!("{:.6}", segment.end - segment.start)]);
@@ -313,7 +317,7 @@ pub fn render(
             log(&format!("Export: {bytes} Bytes sind mehr als {max_mb} MB, neuer Versuch"));
             factor *= max_mb * 1e6 / bytes * 0.95;
         }
-        Err("Der Clip passt nicht in diese Größe. Kürze ihn oder wähle eine höhere Grenze.".into())
+        Err(t("Der Clip passt nicht in diese Größe. Kürze ihn oder wähle eine höhere Grenze.", "The clip doesn't fit this size. Trim it or pick a higher limit.").into())
     })();
     let _ = std::fs::remove_dir_all(&work);
     result
@@ -330,8 +334,9 @@ mod tests {
   Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, progressive), 1920x1080 [SAR 1:1 DAR 16:9], 4870 kb/s, 59.94 fps, 60 tbr, 90k tbn (default)
   Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s (default)
   Stream #0:2[0x3](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s";
-        let want = Info { seconds: 62.5, width: 1920, height: 1080, fps: 59.94, audio_tracks: 2 };
+        let want = Info { seconds: 62.5, width: 1920, height: 1080, fps: 59.94, audio_tracks: 2, hevc: false };
         assert_eq!(parse_info(text), want);
+        assert!(parse_info(&text.replace("h264", "hevc")).hevc);
         assert_eq!(parse_info("kaputt").width, 0);
     }
 

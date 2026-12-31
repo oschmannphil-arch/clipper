@@ -26,7 +26,7 @@ async function until(what, seconds, test) {
 }
 
 const ps = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
-const codes = { Alt: 0x12, F8: 0x77, F9: 0x78 };
+const codes = { Alt: 0x12, F7: 0x76, F8: 0x77, F9: 0x78 };
 function press(...keys) {
   return pressAnd("", ...keys);
 }
@@ -36,6 +36,9 @@ function pressAnd(after, ...keys) {
     "Start-Sleep -Milliseconds 60", ...keys.reverse().map((k) => `[Win.K]::keybd_event(${codes[k]},0,2,[UIntPtr]::Zero)`)];
   return ps(`Add-Type -Namespace Win -Name K -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, int[] r);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.UIntPtr e);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr w, System.Text.StringBuilder s, int n);'; ${events.join("; ")}; ${after}`);
 }
 const running = (name) => Number(ps(`@(Get-Process ${name} -ErrorAction Ignore).Count`));
@@ -64,7 +67,7 @@ function probe(file) {
   const last = (key) => Number([...stats.matchAll(new RegExp(`${key}=([\\d.]+)`, "g"))].at(-1)?.[1]);
   // Ohne echten Ton steht in der Datei zwar eine Spur, aber sie ist leer.
   const audible = Math.min(...out.streams.filter((s) => s.codec_type === "audio").map((s) => Number(s.duration)));
-  return { seconds: Number(out.format.duration), audible, width: video.width, height: video.height, fps: video.avg_frame_rate,
+  return { seconds: Number(out.format.duration), codec: video.codec_name, audible, width: video.width, height: video.height, fps: video.avg_frame_rate,
     audio: out.streams.filter((s) => s.codec_type === "audio").length, bytes: fs.statSync(file).size,
     contrast: last("YHIGH") - last("YLOW"), errors };
 }
@@ -144,8 +147,15 @@ const state = () => main.evaluate(() => window.__TAURI__.core.invoke("state"));
 const buffered = (seconds) => until(`${seconds} s im Puffer`, 90, async () => (await state()).buffered >= seconds);
 const show = () => main.click("#filters >> text=Alle");
 const settings = () => main.click("#open-settings");
+const clipboard = () => ps("(Get-Clipboard -Format FileDropList).Name");
 const pick = (label, value) => main.selectOption(`select[aria-label="${label}"]`, value);
 const row = (text) => main.locator(".row", { hasText: text });
+
+// Ein HEVC-Clip, wie ihn eine Grafikkarte schreiben würde. Der Testrechner hat keine.
+const hevc = path.join(clips, "Desktop", "Alter Clip.mp4");
+fs.mkdirSync(path.dirname(hevc), { recursive: true });
+spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60", "-f", "lavfi", "-i", "sine", "-t", "25",
+  "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", "-tag:v", "hvc1", "-c:a", "aac", hevc]);
 
 let game;
 try {
@@ -154,6 +164,11 @@ try {
   const first = await state();
   check("Aufnahme läuft", true, first.status);
   check("Tasten frei", first.taken.length === 0, first.taken);
+  // Beim ersten Öffnen misst clipper einmal, was der PC schafft.
+  const answered = await until("Vorschlag", 90, async () => (await state()).settings.tuned || (await main.locator("#notice").textContent()).startsWith("Dein PC schafft"));
+  check("Vorschlag nach dem ersten Start", answered, await main.textContent("#notice"));
+  if (!(await state()).settings.tuned) await main.click("#notice >> text=Nicht jetzt");
+  await until("Vorschlag beantwortet", 10, async () => (await state()).settings.tuned);
   await settings();
   await until("Encoder gesucht", 60, async () => (await state()).encoders);
   const choices = await main.evaluate(() => window.__TAURI__.core.invoke("choices"));
@@ -164,7 +179,7 @@ try {
   await main.fill('input[aria-label="Länge in Sekunden"] >> nth=0', "10");
   await main.press('input[aria-label="Länge in Sekunden"] >> nth=0', "Enter");
   await main.click('.tab:text-is("Aufnahme")');
-  await main.click("text=720p");
+  await main.click("#settings >> text=720p");
   await until("neue Auflösung", 60, async () => (await state()).status.height === 720);
   const lengths = (await state()).settings.shortcuts.map((x) => x.seconds);
   check("Zwei schnelle Änderungen bleiben beide", lengths[0] === 10, lengths);
@@ -222,6 +237,37 @@ try {
   // Das Fenster von clipper ist dabei offen und fragt jede Sekunde den Stand ab.
   const frozen = stills(file);
   check("Keine Standbilder bei offenem Fenster", frozen.ms_zusammen < 1000, frozen);
+  check("Bildrate wird angezeigt", /^\d+ von 60 fps$/.test(await main.textContent("#rate")), await main.textContent("#rate"));
+
+  // Neben dem Spiel den letzten Clip für Discord verkleinern. Die Aufnahme darf davon nichts merken.
+  fs.utimesSync(hevc, new Date(), new Date());
+  press("Alt", "F7");
+  await sleep(4000);
+  const sharing = running("ffmpeg") > 1;
+  await sleep(6000);
+  await main.evaluate(() => window.__TAURI__.core.invoke("cancel_export"));
+  await sleep(1000);
+  file = await created(".mp4", () => press("F8"));
+  const busy = stills(file);
+  check("Keine Standbilder neben einem Export", sharing && busy.ms_zusammen < 1000, { ...busy, sharing });
+  fs.rmSync(file);
+
+  // Windows gleicht die Uhr von selbst ab, oft kurz nach dem Hochfahren. Danach ruckelte früher jeder Clip.
+  ps("[void](Set-Date (Get-Date).AddMilliseconds(600))");
+  await sleep(13000);
+  file = await created(".mp4", () => press("F8"));
+  const shifted = stills(file);
+  check("Keine Standbilder, nachdem die Uhr gestellt wurde", shifted.ms_zusammen < 1000, shifted);
+  fs.rmSync(file);
+
+  await settings();
+  await main.click('.tab:text-is("Spiele")');
+  await pick("Eigene Werte für", "Test Spiel");
+  await main.waitForSelector('select[aria-label="Bilder pro Sekunde in Test Spiel"]');
+  await pick("Bilder pro Sekunde in Test Spiel", "30");
+  await until("Werte des Spiels", 60, async () => { const s = await state(); return s.active.fps === 30 && s.settings.fps === 60 && s.status.state === "recording"; });
+  check("Eigene Werte für ein Spiel", true);
+  await main.click('.tab:text-is("Aufnahme")');
 
   await settings();
   const option = await until("Fenster in der Liste", 20, async () => {
@@ -236,6 +282,19 @@ try {
   check("Fenster zu, clipper wartet", true);
   await pick("Was aufnehmen", "monitor:0");
   await buffered(3);
+  check("Nach dem Spiel gelten wieder die normalen Werte", (await state()).active.fps === 60);
+
+  // ---------- Letzten Clip für Discord kopieren ----------
+  fs.utimesSync(hevc, new Date(), new Date());
+  file = await created(".mp4", () => press("Alt", "F7"));
+  await until("Kopie in der Zwischenablage", 60, () => clipboard() === path.basename(file));
+  info = probe(file);
+  check("Alt+F7 macht aus HEVC einen kleinen H.264-Clip", info.codec === "h264" && info.bytes <= 10e6 && info.seconds > 24 && !info.errors, { file, ...info });
+  const count = files().length;
+  ps("Set-Clipboard -Value leer");
+  press("Alt", "F7");
+  await until("Kopie in der Zwischenablage", 15, () => clipboard() === path.basename(file));
+  check("Ein schon kleiner Clip wird direkt kopiert", files().length === count);
 
   // ---------- Bibliothek und Editor ----------
   await show();
@@ -256,8 +315,7 @@ try {
 
   await main.click("#player-copy");
   await sleep(500);
-  const clipboard = ps("(Get-Clipboard -Format FileDropList).Name");
-  check("Clip in der Zwischenablage", clipboard.endsWith("Sieg.mp4"), clipboard);
+  check("Clip in der Zwischenablage", clipboard().endsWith("Sieg.mp4"), clipboard());
 
   file = await created(".mp4", () => main.click("#player-small"));
   await until("Fortschritt zu", 60, async () => !(await main.locator("#job").isVisible()));
@@ -285,7 +343,13 @@ try {
 
   // ---------- Einstellungen ----------
   await settings();
+  await main.click('.tab:text-is("Aufnahme")');
+  check("HEVC ohne Grafikkarte gesperrt", await row("Kleinere Clips mit HEVC").locator("input").isDisabled());
+  await main.click("text=Messen und einstellen");
+  const measured = await until("Messung", 90, async () => { const text = await main.textContent("#toast"); return text.startsWith("Eingestellt") && text; });
   await main.screenshot({ path: "bericht/einstellungen.png" });
+  await until("Aufnahme nach der Messung", 60, async () => (await state()).status.state === "recording");
+  check("Passende Werte gemessen", true, measured);
   // Mit Administratorrechten, wie auf dem Testrechner, landet der Eintrag unter HKLM.
   const run = () => ps("Get-ItemProperty HKCU:/Software/Microsoft/Windows/CurrentVersion/Run, HKLM:/Software/Microsoft/Windows/CurrentVersion/Run | ForEach-Object clipper");
   await main.click('.tab:text-is("Programm")');
@@ -307,6 +371,16 @@ try {
   const refused = await until("Meldung", 10, async () => (await main.textContent("#toast")).includes("doppelt")).catch(() => false);
   check("Doppelte Taste wird abgelehnt", refused, { nach_ms: Date.now() - pressed, meldung: await main.textContent("#toast"),
     taste: await row("Aufnahme starten und beenden").locator(".key").textContent(), eingestellt: (await state()).settings.record_key });
+  await main.click('.tab:text-is("Programm")');
+  await pick("Sprache", "en");
+  const english = await until("Englisch", 20, async () => (await main.textContent("#save").catch(() => "")) === "Save clip");
+  await settings();
+  await main.click('.tab:text-is("App")');
+  await main.screenshot({ path: "bericht/englisch.png" });
+  await pick("Language", "de");
+  await until("Deutsch", 20, async () => (await main.textContent("#save").catch(() => "")) === "Clip speichern");
+  check("Englisch und zurück", english);
+
   const update = await main.evaluate(() => window.__TAURI__.core.invoke("check_update").catch((e) => `Fehler: ${e}`));
   check("Updatesuche antwortet", update === null || typeof update === "string" || update.version, update);
 
@@ -351,8 +425,14 @@ try {
   await until("Browser nach Minimieren beendet", 30, () => !browsers());
   await created(".mp4", () => press("F8"));
   check("Minimiert ohne Browser, Clips gehen weiter", running("clipper") === 1 && running("ffmpeg") === 1);
-  await start();
-  check("Fenster nach Minimieren wieder da", await until("Fenster", 15, windows).then(() => true));
+  // Ohne Spiel führt ein Klick auf die Einblendung zum Bearbeiten, auch wenn das Fenster zu ist.
+  pressAnd(`foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 30 };
+    Start-Sleep -Milliseconds 300; $r = New-Object int[] 4; [void][Win.K]::GetWindowRect($w, $r); [void][Win.K]::SetCursorPos(($r[0] + $r[2]) / 2, ($r[1] + $r[3]) / 2);
+    [Win.K]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [Win.K]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)`, "F8");
+  await until("Fenster", 15, windows);
+  await connect();
+  await main.waitForSelector("#editor:not([hidden])");
+  check("Klick auf die Einblendung öffnet den Editor", true, await main.inputValue("#project-title"));
 } catch (error) {
   check("Ablauf", false, error.stack);
   await main?.screenshot({ path: "bericht/abbruch.png" }).catch(() => {});

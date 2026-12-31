@@ -1,4 +1,4 @@
-import { $, attempt, clock, convertFileSrc, el, invoke, playAsBlob, show, toast, withJob } from "./common.js";
+import { $, attempt, clock, convertFileSrc, el, invoke, playAsBlob, show, t, toast, withJob } from "./common.js";
 import { nameOf, refresh, videosFor } from "./library.js";
 
 const video = $("preview");
@@ -22,7 +22,13 @@ async function load(clip) {
   return { clip, start: 0, end: info.seconds, speed: 1, seconds: info.seconds, tracks: info.audio_tracks, shape: `${info.width} / ${info.height}` };
 }
 
+/** Alles, was in eine Kopie einfließen würde. */
+const work = () => JSON.stringify(project("", 0, segments.length));
+let untouched = "";
+export const changed = () => work() !== untouched;
+
 export async function edit(clips, title) {
+  stop();
   try {
     segments = await Promise.all(clips.map(load));
   } catch (message) {
@@ -39,6 +45,7 @@ export async function edit(clips, title) {
   drawTexts();
   drawMusic();
   for (const input of document.querySelectorAll("[data-track]")) input.value = 1;
+  untouched = work();
 }
 
 function leave() {
@@ -88,18 +95,18 @@ function draw() {
     open.style.flexGrow = Math.max(1, lengthOf(s));
     return open;
   });
-  const add = el("select", { ariaLabel: "Clip anhängen", onchange: async (event) => {
+  const add = el("select", { ariaLabel: t("Clip anhängen"), onchange: async (event) => {
     const clip = videosFor().find((c) => c.id === event.target.value);
     segments.push(await load(clip));
     select(segments.length - 1);
-  } }, el("option", { value: "" }, "Clip anhängen"), ...videosFor().map((c) => el("option", { value: c.id }, nameOf(c))));
+  } }, el("option", { value: "" }, t("Clip anhängen")), ...videosFor().map((c) => el("option", { value: c.id }, nameOf(c))));
   const last = segments.length - 1;
   $("sequence").replaceChildren(
     el("div", { className: "blocks" }, ...blocks),
     el("div", { className: "pair" },
-      el("button", { className: "quiet", disabled: current === 0, onclick: move(current, current - 1) }, "Nach vorn"),
-      el("button", { className: "quiet", disabled: current === last, onclick: move(current, current + 1) }, "Nach hinten"),
-      el("button", { className: "quiet danger", disabled: !last, onclick: () => { segments.splice(current, 1); select(Math.min(current, last - 1)); } }, "Abschnitt entfernen"),
+      el("button", { className: "quiet", disabled: current === 0, onclick: move(current, current - 1) }, t("Nach vorn")),
+      el("button", { className: "quiet", disabled: current === last, onclick: move(current, current + 1) }, t("Nach hinten")),
+      el("button", { className: "quiet danger", disabled: !last, onclick: () => { segments.splice(current, 1); select(Math.min(current, last - 1)); } }, t("Abschnitt entfernen")),
       add));
   $("preview-texts").style.setProperty("--shape", segments[0].shape);
   $("export-parts").hidden = !last;
@@ -123,7 +130,7 @@ $("trim-end").oninput = (event) => {
 $("split").onclick = () => {
   const s = segments[current];
   const at = video.currentTime;
-  if (at < s.start + SHORTEST || at > s.end - SHORTEST) return toast("Stell die Vorschau an die Stelle, an der du teilen willst.");
+  if (at < s.start + SHORTEST || at > s.end - SHORTEST) return toast(t("Stell die Vorschau an die Stelle, an der du teilen willst."));
   segments.splice(current, 1, { ...s, end: at }, { ...s, start: at });
   select(current + 1);
 };
@@ -145,7 +152,7 @@ function start() {
     if (music.duration) music.currentTime = position() % music.duration;
     music.play().catch(() => {});
   }
-  $("play").textContent = "Pause";
+  $("play").textContent = t("Pause");
   requestAnimationFrame(follow);
 }
 
@@ -153,7 +160,7 @@ function stop() {
   running = false;
   video.pause();
   music.pause();
-  $("play").textContent = "Abspielen";
+  $("play").textContent = t("Abspielen");
 }
 
 function follow() {
@@ -173,10 +180,10 @@ function follow() {
 function tick() {
   const s = segments[current];
   const now = position();
-  $("clock").textContent = `${clock(now)} von ${clock(total())}`;
+  $("clock").textContent = t`${clock(now)} von ${clock(total())}`;
   $("playhead").style.left = `${(100 * video.currentTime) / s.seconds}%`;
-  $("preview-texts").replaceChildren(...texts.filter((t) => t.text && now >= t.start && now <= t.end)
-    .map((t) => el("p", { className: t.position }, t.text)));
+  $("preview-texts").replaceChildren(...texts.filter((x) => x.text && now >= x.start && now <= x.end)
+    .map((x) => el("p", { className: x.position }, x.text)));
 }
 video.onseeked = () => { if (segments.length) tick(); };
 video.onerror = playAsBlob;
@@ -193,16 +200,16 @@ $("trim").onpointerdown = (event) => {
 /* Text, Musik, Ton */
 
 function drawTexts() {
-  $("texts").replaceChildren(...texts.map((t, i) => {
+  $("texts").replaceChildren(...texts.map((x, i) => {
     const number = (key, label) => el("label", { className: "inline" }, label, el("input", {
-      type: "number", min: 0, step: 0.1, value: t[key].toFixed(1), onchange: (e) => { t[key] = Math.max(0, Number(e.target.value)); tick(); },
+      type: "number", min: 0, step: 0.1, value: x[key].toFixed(1), onchange: (e) => { x[key] = Math.max(0, Number(e.target.value)); tick(); },
     }));
-    const place = el("select", { ariaLabel: "Position", onchange: (e) => { t.position = e.target.value; tick(); } },
-      ...[["top", "Oben"], ["middle", "Mitte"], ["bottom", "Unten"]].map(([value, label]) => el("option", { value, selected: t.position === value }, label)));
+    const place = el("select", { ariaLabel: t("Position"), onchange: (e) => { x.position = e.target.value; tick(); } },
+      ...[["top", t("Oben")], ["middle", t("Mitte")], ["bottom", t("Unten")]].map(([value, label]) => el("option", { value, selected: x.position === value }, label)));
     return el("div", { className: "text" },
-      el("input", { value: t.text, ariaLabel: "Text", placeholder: "Dein Text", oninput: (e) => { t.text = e.target.value; tick(); } }),
-      el("div", { className: "pair" }, number("start", "Von"), number("end", "bis")),
-      el("div", { className: "pair" }, place, el("button", { className: "quiet danger", onclick: () => { texts.splice(i, 1); drawTexts(); tick(); } }, "Entfernen")));
+      el("input", { value: x.text, ariaLabel: t("Text"), placeholder: t("Dein Text"), oninput: (e) => { x.text = e.target.value; tick(); } }),
+      el("div", { className: "pair" }, number("start", t("Von")), number("end", t("bis"))),
+      el("div", { className: "pair" }, place, el("button", { className: "quiet danger", onclick: () => { texts.splice(i, 1); drawTexts(); tick(); } }, t("Entfernen"))));
   }));
 }
 $("add-text").onclick = () => {
@@ -213,7 +220,7 @@ $("add-text").onclick = () => {
 };
 
 function drawMusic() {
-  $("music-name").textContent = song ? song.path.split(/[\\/]/).pop() : "Läuft unter dem ganzen Video.";
+  $("music-name").textContent = song ? song.path.split(/[\\/]/).pop() : t("Läuft unter dem ganzen Video.");
   $("drop-music").hidden = !song;
   $("music-volume-row").hidden = !song;
   if (song) {
@@ -246,8 +253,8 @@ function project(title, from, to) {
   return {
     title,
     segments: segments.slice(from, to).map(({ clip, start, end, speed }) => ({ clip: clip.id, start, end, speed })),
-    texts: texts.filter((t) => t.text.trim() && Math.min(t.end, end) > Math.max(t.start, shift))
-      .map((t) => ({ ...t, start: Math.max(t.start, shift) - shift, end: Math.min(t.end, end) - shift })),
+    texts: texts.filter((x) => x.text.trim() && Math.min(x.end, end) > Math.max(x.start, shift))
+      .map((x) => ({ ...x, start: Math.max(x.start, shift) - shift, end: Math.min(x.end, end) - shift })),
     music: song,
     volumes: mixed ? volumes : null,
     max_mb: size,
@@ -256,7 +263,7 @@ function project(title, from, to) {
 
 async function save(projects) {
   stop();
-  const ids = await withJob(projects.length > 1 ? "Kopien werden gespeichert" : "Kopie wird gespeichert", true, async () => {
+  const ids = await withJob(t(projects.length > 1 ? "Kopien werden gespeichert" : "Kopie wird gespeichert"), true, async () => {
     const done = [];
     for (const p of projects) done.push(await invoke("export", { project: p }));
     return done;
@@ -264,8 +271,11 @@ async function save(projects) {
   if (!ids) return;
   leave();
   await refresh(ids.at(-1));
-  toast(ids.length > 1 ? `${ids.length} Kopien gespeichert.` : "Als Kopie gespeichert.");
+  // Wer eine Größe vorgibt, will den Clip verschicken.
+  const copied = ids.length === 1 && projects[0].max_mb && (await attempt("copy_clip", { id: ids[0] })) !== undefined;
+  if (copied) return toast(t("Als Kopie gespeichert und in die Zwischenablage gelegt."));
+  toast(ids.length > 1 ? t`${ids.length} Kopien gespeichert.` : t("Als Kopie gespeichert."));
 }
 $("export").onclick = () => save([project($("project-title").value, 0, segments.length)]);
-$("export-parts").onclick = () => save(segments.map((_, i) => project(`${$("project-title").value} Teil ${i + 1}`, i, i + 1)));
+$("export-parts").onclick = () => save(segments.map((_, i) => project(t`${$("project-title").value} Teil ${i + 1}`, i, i + 1)));
 $("editor-back").onclick = leave;

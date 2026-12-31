@@ -2,6 +2,33 @@ export const { invoke, convertFileSrc } = window.__TAURI__.core;
 export const { listen } = window.__TAURI__.event;
 export const $ = (id) => document.getElementById(id);
 
+/* Sprache. Deutsch steht im Code, Englisch wird nur bei Bedarf geladen. Beim Umstellen lädt die Seite neu. */
+
+const { language } = (await invoke("state")).settings;
+export const english = language === "en" ? (await import("./en.js")).default : null;
+export const locale = english ? "en-GB" : "de-DE";
+
+/** t("Text") oder t`Text mit ${Wert}`. Im Schlüssel steht für jeden Wert {}. */
+export function t(text, ...values) {
+  if (typeof text === "string") return english?.[text] ?? text;
+  const key = text.join("{}");
+  let next = 0;
+  return (english?.[key] ?? key).replace(/\{(\d?)\}/g, (_, n) => values[n || next++]);
+}
+
+if (english) {
+  document.documentElement.lang = "en";
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const node = texts.currentNode;
+    const text = node.data.trim();
+    if (text) node.data = node.data.replace(text, () => t(text));
+  }
+  for (const node of document.querySelectorAll("[aria-label], [placeholder], [title]")) {
+    for (const name of ["aria-label", "placeholder", "title"]) if (node.hasAttribute(name)) node.setAttribute(name, t(node.getAttribute(name)));
+  }
+}
+
 /** Baut ein Element. Texte landen immer als Text, nie als HTML. */
 export function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
@@ -9,19 +36,19 @@ export function el(tag, props = {}, ...children) {
   return node;
 }
 
-const words = { Ctrl: "Strg", Shift: "Umschalt", Super: "Win", Space: "Leertaste", Mouse3: "Mittlere Maustaste",
-  Mouse4: "Maustaste 4", Mouse5: "Maustaste 5", CapsLock: "Feststelltaste", ControlLeft: "Strg links",
-  ControlRight: "Strg rechts", ShiftLeft: "Umschalt links", ShiftRight: "Umschalt rechts", AltLeft: "Alt links", AltRight: "Alt rechts" };
+const words = { Ctrl: t("Strg"), Shift: t("Umschalt"), Super: "Win", Space: t("Leertaste"), Mouse3: t("Mittlere Maustaste"),
+  Mouse4: t("Maustaste 4"), Mouse5: t("Maustaste 5"), CapsLock: t("Feststelltaste"), ControlLeft: t("Strg links"),
+  ControlRight: t("Strg rechts"), ShiftLeft: t("Umschalt links"), ShiftRight: t("Umschalt rechts"), AltLeft: t("Alt links"), AltRight: t("Alt rechts") };
 export const keyName = (keys) => keys.split("+").map((k) => words[k] ?? k.replace(/^(Key|Digit)/, "")).join(" + ");
 
 export const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 export const megabytes = (bytes) => {
   const mb = bytes / 1e6;
-  if (mb >= 1000) return `${(mb / 1000).toLocaleString("de-DE", { maximumFractionDigits: 1 })} GB`;
-  return `${mb < 10 ? mb.toLocaleString("de-DE", { maximumFractionDigits: 1 }) : Math.round(mb)} MB`;
+  if (mb >= 1000) return `${(mb / 1000).toLocaleString(locale, { maximumFractionDigits: 1 })} GB`;
+  return `${mb < 10 ? mb.toLocaleString(locale, { maximumFractionDigits: 1 }) : Math.round(mb)} MB`;
 };
 export const lengthName = (s) =>
-  s % 60 ? (s < 60 ? `${s} Sekunden` : `${clock(s)} Minuten`) : s === 60 ? "1 Minute" : `${s / 60} Minuten`;
+  s % 60 ? (s < 60 ? t`${s} Sekunden` : t`${clock(s)} Minuten`) : s === 60 ? t("1 Minute") : t`${s / 60} Minuten`;
 
 let toastTimer;
 export function toast(text) {
@@ -40,7 +67,7 @@ export const attempt = (command, args) => invoke(command, args).then((value) => 
 // shortcut: lädt den ganzen Clip in den Speicher, betrifft nur Linux.
 export async function playAsBlob(event) {
   const media = event.target;
-  if (!media.src || media.src.startsWith("blob:")) return;
+  if (!navigator.userAgent.includes("Linux") || !media.src || media.src.startsWith("blob:")) return;
   const response = await fetch(media.src).catch(() => null);
   if (response?.ok) media.src = URL.createObjectURL(await response.blob());
 }
