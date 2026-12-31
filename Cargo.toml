@@ -1,16 +1,21 @@
 [package]
 name = "clipper"
-version = "0.2.0"
+version = "1.0.0"
+repository = "https://github.com/oschmannphil-arch/clipper"
 edition = "2024"
 
 [build-dependencies]
 tauri-build = "2"
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 chrono = "0.4.46"
+nnnoiseless = { version = "0.5.2", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
-tauri = { version = "2", features = ["tray-icon", "protocol-asset", "custom-protocol"] }
+sha2 = "0.11"
+tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset", "custom-protocol"] }
+tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
@@ -18,8 +23,19 @@ tauri-plugin-single-instance = "2"
 trash = "5.4.2"
 
 [target."cfg(windows)".dependencies]
-cpal = "0.18.2"
-windows-sys = { version = "0.101.0", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug"] }
+wasapi = "0.29"
+windows-core = "0.101"
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 strip = true

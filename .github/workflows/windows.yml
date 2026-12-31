@@ -16,7 +16,7 @@ concurrency:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
@@ -25,13 +25,28 @@ jobs:
             ~/.cargo/registry
             target
           key: windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-
+
+      - name: ffmpeg holen
+        run: |
+          choco install ffmpeg --no-progress -y
+          $ffmpeg = Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $license = Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg/tools -Recurse -File | Where-Object Name -Match '^LICENSE' | Select-Object -First 1
+          mkdir redist | Out-Null
+          Copy-Item $ffmpeg.FullName redist/ffmpeg.exe
+          Copy-Item $license.FullName redist/ffmpeg-LICENSE.txt
 
       - run: cargo test --release
-      - run: cargo build --release
-      - run: choco install ffmpeg --no-progress -y
+      - name: Installer bauen
+        run: npx --yes @tauri-apps/cli@2.13.1 build --config tauri.release.json
 
-      - name: Clip aufnehmen
-        run: ./tests/smoke.ps1
+      - name: Installierte App bedienen
+        run: |
+          npm install --no-save --no-package-lock playwright-core@1.66.1
+          node tests/e2e.mjs
+        env:
+          # Nur bei Handstart: lädt ein Testbild für eine Stunde hoch.
+          TEST_UPLOAD: ${{ github.event_name == 'workflow_dispatch' }}
 
       - if: always()
         uses: actions/upload-artifact@v7
@@ -40,5 +55,5 @@ jobs:
           path: bericht
       - uses: actions/upload-artifact@v7
         with:
-          name: clipper-windows
-          path: target/release/clipper.exe
+          name: installer
+          path: target/release/bundle/nsis/*-setup.exe

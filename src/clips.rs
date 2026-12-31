@@ -1,86 +1,420 @@
+//! Die Bibliothek: ein Ordner pro Spiel, dazu eine kleine Datei für Favoriten und Tags.
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::capture::ffmpeg;
+use crate::capture::{ffmpeg, log};
+use crate::settings::write_atomic;
 
-#[derive(Serialize)]
+const DESKTOP: &str = "Desktop";
+/// Rohdateien laufender Aufnahmen. Ordner mit Punkt am Anfang zeigt die Bibliothek nicht.
+pub const TAPES: &str = ".aufnahme";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    #[default]
+    Clip,
+    Recording,
+    Screenshot,
+    Edit,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Meta {
+    kind: Kind,
+    favorite: bool,
+    tags: Vec<String>,
+    /// Von clipper selbst angelegt. Nur solche Dateien darf das Speicherlimit löschen.
+    own: bool,
+}
+
+type Index = BTreeMap<String, Meta>;
+
+/// Schützt die Indexdatei vor gleichzeitigem Ändern.
+static INDEX: Mutex<()> = Mutex::new(());
+
+fn index_file(dir: &Path) -> PathBuf {
+    dir.join(".clipper.json")
+}
+
+fn read_index(dir: &Path) -> Index {
+    let text = std::fs::read_to_string(index_file(dir)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn change_index<T>(dir: &Path, change: impl FnOnce(&mut Index) -> T) -> Result<T, String> {
+    let _lock = INDEX.lock().unwrap();
+    let mut index = read_index(dir);
+    let out = change(&mut index);
+    let text = serde_json::to_string_pretty(&index).map_err(|e| e.to_string())?;
+    write_atomic(&index_file(dir), &text).map_err(|e| format!("Bibliothek nicht gespeichert: {e}"))?;
+    Ok(out)
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct Clip {
-    name: String,
-    path: PathBuf,
-    bytes: u64,
+    /// Pfad innerhalb des Clip-Ordners, immer mit `/`.
+    pub id: String,
+    pub path: PathBuf,
+    title: String,
+    game: String,
+    pub kind: Kind,
+    pub favorite: bool,
+    tags: Vec<String>,
+    pub bytes: u64,
     /// Millisekunden seit 1970, wie `Date` in JavaScript sie erwartet.
     created: u64,
+    #[serde(skip)]
+    own: bool,
 }
 
 pub fn list(dir: &Path) -> Vec<Clip> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut clips: Vec<Clip> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let meta = entry.metadata().ok().filter(|m| m.is_file())?;
-            path.extension().filter(|e| e.eq_ignore_ascii_case("mp4"))?;
-            let created = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
-            Some(Clip { name: entry.file_name().into_string().ok()?, path, bytes: meta.len(), created })
-        })
-        .collect();
+    let index = {
+        let _lock = INDEX.lock().unwrap();
+        read_index(dir)
+    };
+    let mut clips = Vec::new();
+    collect(dir, None, &index, &mut clips);
     clips.sort_by_key(|c| std::cmp::Reverse(c.created));
     clips
 }
 
-/// Löst einen Namen aus der Oberfläche auf, ohne aus dem Clip-Ordner auszubrechen.
-pub fn resolve(dir: &Path, name: &str) -> Result<PathBuf, String> {
-    list(dir).into_iter().find(|c| c.name == name).map(|c| c.path).ok_or("Diesen Clip gibt es nicht mehr.".into())
+fn collect(dir: &Path, game: Option<&str>, index: &Index, clips: &mut Vec<Clip>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let Ok(meta) = entry.metadata() else { continue };
+        if name.starts_with('.') {
+            continue;
+        }
+        if meta.is_dir() {
+            if game.is_none() {
+                collect(&path, Some(&name), index, clips);
+            }
+            continue;
+        }
+        let Some((title, extension)) = name.rsplit_once('.') else { continue };
+        let default = match extension.to_lowercase().as_str() {
+            "mp4" => Kind::Clip,
+            "png" => Kind::Screenshot,
+            _ => continue,
+        };
+        let created = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        let id = game.map_or(name.clone(), |g| format!("{g}/{name}"));
+        let known = index.get(&id).cloned().unwrap_or(Meta { kind: default, ..Meta::default() });
+        clips.push(Clip {
+            title: title.to_string(),
+            game: game.unwrap_or(DESKTOP).to_string(),
+            kind: known.kind,
+            favorite: known.favorite,
+            tags: known.tags,
+            own: known.own,
+            bytes: meta.len(),
+            created: created.map_or(0, |t| t.as_millis() as u64),
+            id,
+            path,
+        });
+    }
 }
 
-pub fn save(ts: &[u8], dir: &Path) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join(chrono::Local::now().format("clip_%Y-%m-%d_%H-%M-%S.mp4").to_string());
-    // Erst fertig schreiben, dann umbenennen: So taucht nie ein halber Clip in der Liste auf.
-    let part = path.with_extension("part");
-    let result = remux(ts, &part)
-        .and_then(|()| std::fs::rename(&part, &path).map_err(|e| e.to_string()));
-    if result.is_err() {
+/// Löst eine Kennung aus der Oberfläche auf, ohne aus dem Clip-Ordner auszubrechen.
+pub fn find(dir: &Path, id: &str) -> Result<Clip, String> {
+    list(dir).into_iter().find(|c| c.id == id).ok_or("Diesen Clip gibt es nicht mehr.".into())
+}
+
+/// Macht aus beliebigem Text einen Dateinamen, den Windows annimmt.
+pub fn safe_name(name: &str) -> String {
+    let clean: String =
+        name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c }).collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean: String = clean.chars().take(100).collect();
+    let clean = clean.trim_matches([' ', '.']);
+    let stem = clean.split('.').next().unwrap_or("").to_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if device { format!("{clean}_") } else { clean.to_string() }
+}
+
+/// Freier Dateiname, hängt bei Bedarf eine Nummer an.
+fn free_path(folder: &Path, title: &str, extension: &str) -> PathBuf {
+    let first = folder.join(format!("{title}.{extension}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..).map(|n| folder.join(format!("{title} ({n}).{extension}"))).find(|p| !p.exists()).unwrap()
+}
+
+fn id_of(dir: &Path, path: &Path) -> String {
+    let parts = path.strip_prefix(dir).unwrap_or(path).components();
+    parts.map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
+/// Lässt `write` eine Datei erzeugen und nimmt sie erst dann in die Bibliothek auf, wenn sie fertig ist.
+pub fn add(
+    dir: &Path,
+    game: Option<&str>,
+    title: Option<&str>,
+    kind: Kind,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<String, String> {
+    let game = Some(safe_name(game.unwrap_or(DESKTOP))).filter(|g| !g.is_empty()).unwrap_or(DESKTOP.into());
+    let folder = dir.join(&game);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let extension = if kind == Kind::Screenshot { "png" } else { "mp4" };
+    let dated = || format!("{game} {}", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
+    let title = title.map(safe_name).filter(|t| !t.is_empty()).unwrap_or_else(dated);
+
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = folder.join(format!(".{}-{number}.part", std::process::id()));
+    let done = write(&part).and_then(|()| {
+        change_index(dir, |index| {
+            let path = free_path(&folder, &title, extension);
+            std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+            let id = id_of(dir, &path);
+            index.insert(id.clone(), Meta { kind, own: true, ..Meta::default() });
+            Ok(id)
+        })?
+    });
+    if done.is_err() {
         let _ = std::fs::remove_file(&part);
     }
-    result.map(|()| path)
+    done
 }
 
-fn remux(ts: &[u8], out: &Path) -> Result<(), String> {
-    let mut child = ffmpeg("-y -f mpegts -i pipe:0 -c copy -movflags +faststart -f mp4")
-        .arg(out)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+pub fn rename(dir: &Path, id: &str, title: &str) -> Result<String, String> {
+    let clip = find(dir, id)?;
+    let title = safe_name(title);
+    if title.is_empty() {
+        return Err("Der Name darf nicht leer sein.".into());
+    }
+    if title == clip.title {
+        return Ok(id.to_string());
+    }
+    change_index(dir, |index| {
+        let extension = clip.path.extension().and_then(OsStr::to_str).unwrap_or("mp4");
+        // Nur Groß- und Kleinschreibung geändert: Unter Windows ist das dieselbe Datei.
+        let folder = clip.path.parent().unwrap();
+        let path = if title.eq_ignore_ascii_case(&clip.title) {
+            folder.join(format!("{title}.{extension}"))
+        } else {
+            free_path(folder, &title, extension)
+        };
+        std::fs::rename(&clip.path, &path).map_err(|e| format!("Nicht umbenannt: {e}"))?;
+        let new = id_of(dir, &path);
+        if let Some(meta) = index.remove(id) {
+            index.insert(new.clone(), meta);
+        }
+        Ok(new)
+    })?
+}
+
+pub fn describe(dir: &Path, id: &str, favorite: bool, tags: Vec<String>) -> Result<(), String> {
+    let clip = find(dir, id)?;
+    let mut clean: Vec<String> = tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    clean.sort();
+    clean.dedup();
+    change_index(dir, |index| {
+        let meta = index.entry(id.to_string()).or_insert(Meta { kind: clip.kind, ..Meta::default() });
+        meta.favorite = favorite;
+        meta.tags = clean;
+    })
+}
+
+pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
+    let clip = find(dir, id)?;
+    trash::delete(&clip.path).map_err(|e| format!("Clip nicht gelöscht: {e}"))?;
+    change_index(dir, |index| index.remove(id)).map(drop)
+}
+
+/// Löscht die ältesten eigenen Clips endgültig, bis das Limit passt. Der Papierkorb würde keinen Platz
+/// schaffen. Favoriten, fremde Dateien und der neueste Clip bleiben immer.
+pub fn enforce_limit(dir: &Path, limit: u64) -> usize {
+    let clips = list(dir);
+    let mut total: u64 = clips.iter().map(|c| c.bytes).sum();
+    let mut gone = Vec::new();
+    for clip in clips.iter().skip(1).rev().filter(|c| c.own && !c.favorite) {
+        if total <= limit {
+            break;
+        }
+        match std::fs::remove_file(&clip.path) {
+            Ok(()) => {
+                total -= clip.bytes;
+                log(&format!("Speicherlimit: {} gelöscht", clip.id));
+                gone.push(clip.id.clone());
+            }
+            Err(e) => log(&format!("Speicherlimit: {} nicht gelöscht: {e}", clip.id)),
+        }
+    }
+    let count = gone.len();
+    if count > 0 && let Err(e) = change_index(dir, |index| index.retain(|id, _| !gone.contains(id))) {
+        log(&e);
+    }
+    count
+}
+
+const TRACKS: [&str; 4] = ["Mix", "Spiel", "Mikrofon", "Discord"];
+
+/// Verpackt einen TS-Strom ohne Neukodieren als MP4. Alle Tonspuren bleiben erhalten.
+fn remux(input: &OsStr, out: &Path) -> std::process::Command {
+    let mut cmd = ffmpeg("-y -f mpegts -i");
+    cmd.arg(input).args(["-map", "0", "-c", "copy", "-movflags", "+faststart"]);
+    for (i, name) in TRACKS.iter().enumerate() {
+        cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("handler_name={name}"));
+        cmd.arg(format!("-disposition:a:{i}")).arg(if i == 0 { "default" } else { "0" });
+    }
+    cmd.args(["-f", "mp4"]).arg(out).stdout(Stdio::null());
+    cmd
+}
+
+const WRITE_FAILED: &str = "Die Datei ließ sich nicht schreiben. Ist der Datenträger voll?";
+
+pub fn write_clip(ts: &[u8], out: &Path) -> Result<(), String> {
+    let mut child = remux(OsStr::new("pipe:0"), out).stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let written = child.stdin.take().unwrap().write_all(ts);
     let status = child.wait().map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err("ffmpeg konnte die Datei nicht schreiben. Ist der Datenträger voll?".into());
+    (status.success() && written.is_ok()).then_some(()).ok_or(WRITE_FAILED.into())
+}
+
+/// Wandelt eine fertige Aufnahme um. Die Rohdatei verschwindet erst, wenn das geklappt hat.
+pub fn add_tape(dir: &Path, tape: &Path, game: Option<&str>) -> Result<String, String> {
+    let id = add(dir, game, None, Kind::Recording, |out| {
+        let status = remux(tape.as_os_str(), out).status().map_err(|e| e.to_string())?;
+        status.success().then_some(()).ok_or(WRITE_FAILED.into())
+    })?;
+    let _ = std::fs::remove_file(tape);
+    Ok(id)
+}
+
+/// Rettet Aufnahmen, bei denen das Programm vor dem Umwandeln beendet wurde.
+pub fn rescue_tapes(dir: &Path) {
+    for entry in std::fs::read_dir(dir.join(TAPES)).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.to_string_lossy().ends_with(crate::recorder::TAPE_SUFFIX) {
+            match add_tape(dir, &path, None) {
+                Ok(id) => log(&format!("Aufnahme gerettet: {id}")),
+                Err(e) => log(&format!("Aufnahme {} nicht gerettet: {e}", path.display())),
+            }
+        }
     }
-    written.map_err(|e| e.to_string())
+}
+
+/// Speichert das letzte Bild des Puffers.
+pub fn write_screenshot(ts: &[u8], out: &Path) -> Result<(), String> {
+    // Vom Ende her suchen geht nur in einer Datei, nicht in einer Pipe.
+    let temp = out.with_extension("ts");
+    std::fs::write(&temp, ts).map_err(|e| e.to_string())?;
+    let result = ["-0.3", "-5"].iter().any(|from| {
+        let mut cmd = ffmpeg("-y -f mpegts -sseof");
+        cmd.arg(from).arg("-i").arg(&temp);
+        cmd.args(["-map", "0:v", "-vf", "reverse", "-frames:v", "1", "-c:v", "png", "-f", "image2", "-update", "1"]);
+        cmd.arg(out).status().is_ok_and(|s| s.success()) && out.metadata().is_ok_and(|m| m.len() > 0)
+    });
+    let _ = std::fs::remove_file(&temp);
+    result.then_some(()).ok_or(WRITE_FAILED.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, SystemTime};
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("clipper-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Temp(dir)
+        }
+
+        fn clip(&self, game: &str, title: &str, size: usize, age: u64) -> String {
+            let id = add(&self.0, Some(game), Some(title), Kind::Clip, |p| {
+                std::fs::write(p, vec![0; size]).map_err(|e| e.to_string())
+            });
+            let id = id.unwrap();
+            let file = File::options().write(true).open(self.0.join(&id)).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+            id
+        }
+    }
+
+    use std::fs::File;
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn ids(dir: &Path) -> Vec<String> {
+        list(dir).into_iter().map(|c| c.id).collect()
+    }
 
     #[test]
-    fn lists_only_clips_and_stays_in_folder() {
-        let dir = std::env::temp_dir().join(format!("clipper-clips-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("ordner.mp4")).unwrap();
-        for name in ["a.mp4", "b.part", "notiz.txt"] {
-            std::fs::write(dir.join(name), "x").unwrap();
-        }
-        let names: Vec<String> = list(&dir).into_iter().map(|c| c.name).collect();
-        assert_eq!(names, ["a.mp4"]);
-        assert!(resolve(&dir, "a.mp4").is_ok());
-        assert!(resolve(&dir, "../a.mp4").is_err());
-        assert!(resolve(&dir, "notiz.txt").is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn library_lifecycle() {
+        let t = Temp::new("library");
+        let dir = &t.0;
+        std::fs::write(dir.join("notiz.txt"), "x").unwrap();
+        std::fs::create_dir_all(dir.join(".aufnahme")).unwrap();
+        std::fs::write(dir.join(".aufnahme/roh.mp4"), "x").unwrap();
+        let a = t.clip("Doom: Eternal", "Sieg", 1, 10);
+        assert_eq!(a, "Doom Eternal/Sieg.mp4");
+        assert_eq!(t.clip("Doom: Eternal", "Sieg", 1, 5), "Doom Eternal/Sieg (2).mp4");
+
+        describe(dir, &a, true, vec![" gut ".into(), "gut".into(), "".into()]).unwrap();
+        let b = rename(dir, &a, "../../Flucht?").unwrap();
+        assert_eq!(b, "Doom Eternal/Flucht.mp4");
+        let clip = find(dir, &b).unwrap();
+        assert_eq!((clip.favorite, clip.tags, clip.game.as_str()), (true, vec!["gut".into()], "Doom Eternal"));
+        assert!(rename(dir, &b, " . ").is_err());
+        assert!(find(dir, &a).is_err());
+        assert!(find(dir, "../notiz.txt").is_err());
+        assert_eq!(rename(dir, &b, "Sieg (2)").unwrap(), "Doom Eternal/Sieg (2) (2).mp4");
+
+        let failed = add(dir, None, None, Kind::Clip, |p| {
+            std::fs::write(p, "halb").unwrap();
+            Err("voll".into())
+        });
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read_dir(dir.join("Desktop")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn limit_spares_favorites_foreign_files_and_newest() {
+        let t = Temp::new("limit");
+        let dir = &t.0;
+        let old_favorite = t.clip("A", "favorit", 100, 500);
+        describe(dir, &old_favorite, true, vec![]).unwrap();
+        t.clip("A", "alt", 100, 400);
+        std::fs::write(dir.join("A/urlaub.mp4"), vec![0; 100]).unwrap();
+        let file = File::options().write(true).open(dir.join("A/urlaub.mp4")).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(450)).unwrap();
+        t.clip("A", "mittel", 100, 300);
+        t.clip("A", "neu", 100, 1);
+
+        assert_eq!(enforce_limit(dir, 500), 0);
+        assert_eq!(enforce_limit(dir, 400), 1);
+        assert_eq!(ids(dir), ["A/neu.mp4", "A/mittel.mp4", "A/urlaub.mp4", "A/favorit.mp4"]);
+        assert_eq!(enforce_limit(dir, 0), 1);
+        assert_eq!(ids(dir), ["A/neu.mp4", "A/urlaub.mp4", "A/favorit.mp4"]);
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(safe_name("  a/b:c*  "), "a b c");
+        assert_eq!(safe_name("con"), "con_");
+        assert_eq!(safe_name("LPT1.txt"), "LPT1.txt_");
+        assert_eq!(safe_name("..."), "");
+        assert_eq!(safe_name("Größe 100%"), "Größe 100%");
     }
 }

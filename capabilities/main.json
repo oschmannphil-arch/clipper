@@ -1,1 +1,10 @@
-{ "identifier": "main", "windows": ["main"], "permissions": ["core:default"] }
+{
+  "identifier": "main",
+  "windows": [
+    "main",
+    "overlay"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

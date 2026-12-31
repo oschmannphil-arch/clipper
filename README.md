@@ -1,31 +1,64 @@
 # clipper
 
-Nimmt Bildschirm und Systemton laufend in den Arbeitsspeicher auf. Ein Tastendruck
-(**Alt+F10**) speichert die letzten Sekunden als MP4 in deinen Clip-Ordner.
+Speichert per Tastendruck die letzten Sekunden deines Spiels. Alles bleibt auf deinem PC.
 
-## Start (Windows)
+## Installieren (Windows 10 und 11)
 
-1. ffmpeg installieren: `winget install Gyan.FFmpeg` (oder `ffmpeg.exe` neben `clipper.exe` legen)
-2. `clipper.exe` starten. `WebView2Loader.dll` muss im selben Ordner liegen.
+Lade unter [Releases](https://github.com/oschmannphil-arch/clipper/releases/latest) die Datei
+`clipper_…_x64-setup.exe` herunter und starte sie. ffmpeg ist schon dabei.
 
-Schließt du das Fenster, läuft die Aufnahme weiter. Beenden geht über das Symbol im Infobereich.
-Clips liegen in `Videos\Clips`, der Ordner lässt sich in den Einstellungen ändern.
+Der Installer ist nicht signiert. Zeigt Windows „Der Computer wurde durch Windows geschützt“, klick auf
+„Weitere Informationen“ und dann auf „Trotzdem ausführen“.
+
+## Tasten
+
+| Taste | Wirkung |
+| --- | --- |
+| F8 | letzte 30 Sekunden speichern |
+| F9 | letzte 60 Sekunden speichern |
+| Alt + F8 | Screenshot |
+| Alt + F9 | Aufnahme starten und beenden |
+
+Alle Tasten und Längen lassen sich in den Einstellungen ändern. Schließt du das Fenster, läuft clipper
+weiter. Beenden geht über das Symbol im Infobereich.
+
+## Gut zu wissen
+
+- Clips liegen in `Videos\Clips`, ein Ordner pro Spiel.
+- Spiele erkennt clipper am Installationsordner (Steam, Epic, Riot und andere) oder daran, dass sie den
+  ganzen Bildschirm füllen. Fehlt eins, trag die Programmdatei unter „Eigene Spiele“ ein.
+- Getrennte Tonspuren für Spiel und Discord brauchen Windows 10 ab Version 2004.
+- Mit Speicherlimit löscht clipper die ältesten eigenen Clips endgültig. Favoriten bleiben.
+- „Link erstellen“ lädt den Clip zu litterbox.catbox.moe hoch. Dort kann ihn jeder mit dem Link ansehen,
+  nach höchstens 3 Tagen ist er weg.
+- Updates findet clipper nur, wenn dieses Repo öffentlich ist.
 
 ## Selbst bauen
 
     cargo build --release
 
-Linux braucht zusätzlich `libwebkit2gtk-4.1-dev` und `libayatana-appindicator3-dev`, zum Aufnehmen
-X11 und PulseAudio oder PipeWire. Wayland und macOS werden nicht unterstützt.
+Dazu gehört eine `ffmpeg.exe` im selben Ordner oder im `PATH`. Den Installer baut GitHub Actions und legt ein
+Release an, sobald in `Cargo.toml` eine neue Version steht und alle Tests bestanden sind.
+
+Linux dient nur zum Entwickeln (X11, PulseAudio, `x11-utils`, `libwebkit2gtk-4.1-dev`,
+`libayatana-appindicator3-dev`). Es kennt dort nur ganze Bildschirme.
 
 ## Aufbau
 
 - `ui/`: Oberfläche in HTML, CSS und JavaScript, ohne Build-Schritt
-- `src/main.rs`: Fenster, Tray, Hotkey und die Befehle, die die Oberfläche aufruft
-- `src/recorder.rs`: hält die Aufnahme am Laufen
-- `src/capture.rs`: startet ffmpeg und sucht den besten Encoder, der wirklich läuft (NVIDIA, AMD, Intel, sonst CPU)
-- `src/loopback.rs`: Systemton unter Windows
+- `src/main.rs`: Fenster, Tray, Tasten und die Befehle für die Oberfläche
+- `src/recorder.rs`: hält Puffer und Aufnahme am Laufen
+- `src/capture.rs`: startet ffmpeg und sucht den besten Weg, der auf diesem PC wirklich läuft
+- `src/sources.rs`, `src/games.rs`: Bildschirme, Fenster und Spielerkennung
+- `src/audio.rs`: mischt Spiel, Mikrofon und Discord
 - `src/ring.rs`: Puffer im Arbeitsspeicher
-- `src/clips.rs`, `src/settings.rs`: Clip-Ordner und Einstellungen
+- `src/clips.rs`: Bibliothek und Speicherlimit
+- `src/edit.rs`, `src/share.rs`: Bearbeiten, Exportieren und Teilen
+- `src/update.rs`: Updates über GitHub Releases
+- `tests/e2e.mjs`: bedient die installierte App auf einem Windows-Rechner
 
-Schrift: Bricolage Grotesque (SIL Open Font License, siehe `ui/font-LICENSE.txt`)
+## Lizenzen
+
+Schrift: Bricolage Grotesque (SIL Open Font License, siehe `ui/font-LICENSE.txt`). Der Installer enthält
+[ffmpeg](https://ffmpeg.org) in der Fassung von [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) unter der
+GPL 3, Quelltext siehe dort.

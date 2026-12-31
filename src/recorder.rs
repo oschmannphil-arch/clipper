@@ -1,94 +1,256 @@
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+//! Hält die Aufnahme am Laufen: wählt das Ziel, startet bei Änderungen neu und füllt den Puffer.
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::audio::Hub;
 use crate::capture::{self, DetectError};
 use crate::ring::Ring;
-use crate::settings::Settings;
+use crate::settings::{Encoder, Settings, Source};
+use crate::sources::{Target, Watcher};
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     Starting,
-    Recording { encoder: String },
+    Recording { encoder: Encoder, width: u32, height: u32 },
+    /// Kein Spiel gestartet, oder das Fenster ist minimiert.
+    Waiting,
     Paused,
     NoFfmpeg,
     Failed { message: String },
 }
 
+/// Normale Aufnahme: schreibt mit, was ohnehin in den Puffer läuft.
+struct Tape {
+    path: PathBuf,
+    file: Option<BufWriter<File>>,
+    started: Instant,
+    game: Option<String>,
+}
+
+pub struct FinishedTape {
+    pub path: PathBuf,
+    pub game: Option<String>,
+    pub seconds: u64,
+}
+
 pub struct Recorder {
-    pub settings: Mutex<Settings>,
+    pub settings: Arc<Mutex<Settings>>,
     pub status: Mutex<Status>,
-    pub paused: AtomicBool,
-    /// Bricht die laufende Aufnahme ab, damit neue Einstellungen gelten.
-    pub restart: AtomicBool,
     pub ring: Mutex<Ring>,
+    paused: AtomicBool,
+    target: Mutex<Option<Target>>,
+    /// Zählt hoch, sobald die laufende Aufnahme nicht mehr zu Ziel oder Einstellungen passt.
+    epoch: AtomicU64,
+    child: Mutex<Option<Child>>,
+    tape: Mutex<Option<Tape>>,
+    on_tape_cut: Box<dyn Fn(FinishedTape) + Send + Sync>,
 }
 
 impl Recorder {
-    pub fn new(settings: Settings) -> Self {
+    /// `on_tape_cut` bekommt Aufnahmen, die ohne Zutun des Nutzers enden, etwa weil das Spiel zu ist.
+    pub fn new(settings: Settings, on_tape_cut: impl Fn(FinishedTape) + Send + Sync + 'static) -> Self {
         Recorder {
-            ring: Mutex::new(Ring::new(Duration::from_secs(settings.seconds))),
-            settings: Mutex::new(settings),
+            ring: Mutex::new(Ring::new(Duration::from_secs(settings.buffer_seconds()))),
+            settings: Arc::new(Mutex::new(settings)),
             status: Mutex::new(Status::Starting),
             paused: AtomicBool::new(false),
-            restart: AtomicBool::new(false),
+            target: Mutex::new(None),
+            epoch: AtomicU64::new(0),
+            child: Mutex::new(None),
+            tape: Mutex::new(None),
+            on_tape_cut: Box::new(on_tape_cut),
         }
+    }
+
+    pub fn game(&self) -> Option<String> {
+        self.target.lock().unwrap().as_ref()?.game.clone()
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+        if paused {
+            self.interrupt();
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Beendet die laufende Aufnahme, damit `run` mit dem aktuellen Stand neu beginnt.
+    pub fn interrupt(&self) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+        if let Some(child) = self.child.lock().unwrap().as_mut() {
+            let _ = child.kill();
+        }
+    }
+
+    pub fn taping_seconds(&self) -> Option<u64> {
+        self.tape.lock().unwrap().as_ref().map(|t| t.started.elapsed().as_secs())
+    }
+
+    pub fn start_tape(&self, dir: &Path) -> Result<(), String> {
+        if !matches!(*self.status.lock().unwrap(), Status::Recording { .. }) {
+            return Err("Gerade wird nichts aufgenommen.".into());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = dir.join(format!("{}{TAPE_SUFFIX}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")));
+        let game = self.game();
+        let mut tape = self.tape.lock().unwrap();
+        if tape.is_none() {
+            *tape = Some(Tape { path, file: None, started: Instant::now(), game });
+        }
+        Ok(())
+    }
+
+    pub fn stop_tape(&self) -> Option<FinishedTape> {
+        let mut tape = self.tape.lock().unwrap().take()?;
+        if let Err(e) = tape.file.as_mut()?.flush() {
+            capture::log(&format!("Aufnahme: {e}"));
+        }
+        Some(FinishedTape { path: tape.path, game: tape.game, seconds: tape.started.elapsed().as_secs() })
     }
 
     fn set(&self, status: Status) {
         *self.status.lock().unwrap() = status;
     }
 
-    fn interrupted(&self) -> bool {
-        self.paused.load(Ordering::Relaxed) || self.restart.load(Ordering::Relaxed)
-    }
-
-    fn wait(&self, limit: Duration) {
+    fn wait(&self, epoch: u64, limit: Duration) {
         let start = Instant::now();
-        while start.elapsed() < limit && !self.interrupted() {
+        while start.elapsed() < limit && self.epoch.load(Ordering::Relaxed) == epoch {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
 
-    /// Läuft in einem eigenen Thread, solange das Programm lebt.
-    pub fn run(&self) {
+    /// Beobachtet Spiele, Fenster und Bildschirme. Läuft in einem eigenen Thread.
+    pub fn watch(&self) {
+        let mut watcher = Watcher::default();
+        let mut before = None;
         loop {
-            while self.paused.load(Ordering::Relaxed) {
+            let (source, games) = {
+                let s = self.settings.lock().unwrap();
+                (s.source.clone(), s.games.clone())
+            };
+            let now = watcher.resolve(&source, &games);
+            // Nur übernehmen, was zweimal hintereinander gilt: Beim Start wechseln Spiele oft kurz Fenster
+            // und Größe. Und eine laufende Aufnahme soll kein Fensterwechsel zerteilen.
+            let stable = before == now;
+            before = now.clone();
+            let mut target = self.target.lock().unwrap();
+            if stable && *target != now {
+                let gone = now.is_none();
+                if self.tape.lock().unwrap().is_none() || gone {
+                    *target = now;
+                    drop(target);
+                    self.interrupt();
+                }
+            } else if stable && let (Some(old), Some(new)) = (target.as_mut(), now) {
+                old.game = new.game;
+            }
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    }
+
+    /// Nimmt auf, solange das Programm lebt. Läuft in einem eigenen Thread.
+    pub fn run(&self) {
+        let mut known = Vec::new();
+        loop {
+            if self.paused() {
+                self.ring.lock().unwrap().clear();
                 self.set(Status::Paused);
                 std::thread::sleep(Duration::from_millis(100));
+                continue;
             }
-            self.restart.store(false, Ordering::Relaxed);
-            self.set(Status::Starting);
+            let epoch = self.epoch.load(Ordering::Relaxed);
             let settings = self.settings.lock().unwrap().clone();
-            match capture::detect(settings.fps) {
-                Ok(video) => self.record(&video, &settings),
+            let Some(target) = self.target.lock().unwrap().clone() else {
+                let waits = matches!(settings.source, Source::Game | Source::Window { .. } | Source::Auto);
+                self.set(if waits { Status::Waiting } else { Status::Starting });
+                self.wait(epoch, Duration::from_secs(1));
+                continue;
+            };
+            self.set(Status::Starting);
+            match capture::detect(&settings, &target, &mut known) {
+                Ok(video) => {
+                    let result = self.record(&video, &settings, &target, epoch);
+                    self.child.lock().unwrap().take().map(|mut c| c.kill().and_then(|()| c.wait()));
+                    if let Some(tape) = self.stop_tape() {
+                        (self.on_tape_cut)(tape);
+                    }
+                    if self.epoch.load(Ordering::Relaxed) == epoch {
+                        capture::log(&format!("Aufnahme unterbrochen: {result:?}"));
+                        self.set(Status::Failed { message: "Die Aufnahme wurde unterbrochen und startet neu.".into() });
+                        self.wait(epoch, Duration::from_secs(2));
+                    }
+                }
                 Err(DetectError::NoFfmpeg) => {
                     self.set(Status::NoFfmpeg);
-                    self.wait(Duration::from_secs(3));
+                    self.wait(epoch, Duration::from_secs(5));
                 }
                 Err(DetectError::NothingWorks) => {
                     self.set(Status::Failed { message: "Der Bildschirm lässt sich gerade nicht aufnehmen.".into() });
-                    self.wait(Duration::from_secs(5));
+                    self.wait(epoch, Duration::from_secs(5));
                 }
             }
         }
     }
 
-    /// Wiederholt die Aufnahme, etwa nach Sperrbildschirm oder Gerätewechsel, bis jemand eingreift.
-    fn record(&self, video: &capture::Video, settings: &Settings) {
-        while !self.interrupted() {
-            self.set(Status::Recording { encoder: video.name().into() });
-            let result = capture::record(video, settings, &self.ring, || self.interrupted());
-            // Neue Aufnahme = neue Zeitstempel, alte Daten passen nicht mehr dazu.
-            self.ring.lock().unwrap().clear();
-            if let Err(e) = result {
-                capture::log(&format!("Aufnahme unterbrochen: {e}"));
-                self.set(Status::Failed { message: "Die Aufnahme wurde unterbrochen und startet neu.".into() });
-                self.wait(Duration::from_secs(2));
+    fn record(&self, video: &capture::Video, settings: &Settings, target: &Target, epoch: u64) -> std::io::Result<()> {
+        let (width, height) = capture::output_size(target.rect, settings.resolution);
+        let mut child = capture::spawn(video, settings, height)?;
+        let _hub = Hub::start(target.pid, &self.settings, child.stdin.take().unwrap());
+        let out = child.stdout.take().unwrap();
+        *self.child.lock().unwrap() = Some(child);
+        self.ring.lock().unwrap().begin();
+        let mut running = false;
+        capture::read_packets(out, |packet| {
+            if self.epoch.load(Ordering::Relaxed) != epoch {
+                return false;
+            }
+            let (keyframe, header) = {
+                let mut ring = self.ring.lock().unwrap();
+                let keyframe = ring.push(packet, Instant::now());
+                (keyframe, if keyframe { ring.header() } else { Vec::new() })
+            };
+            if keyframe && !running {
+                running = true;
+                self.set(Status::Recording { encoder: video.encoder, width, height });
+            }
+            self.write_tape(packet, keyframe, &header);
+            true
+        })
+    }
+
+    fn write_tape(&self, packet: &[u8], keyframe: bool, header: &[u8]) {
+        let mut slot = self.tape.lock().unwrap();
+        let Some(tape) = slot.as_mut() else { return };
+        let result = match &mut tape.file {
+            Some(file) => file.write_all(packet),
+            None if keyframe => File::create(&tape.path).and_then(|file| {
+                tape.started = Instant::now();
+                let file = tape.file.insert(BufWriter::new(file));
+                file.write_all(header).and_then(|()| file.write_all(packet))
+            }),
+            None => Ok(()),
+        };
+        if let Err(e) = result {
+            // Meist ist der Datenträger voll. Was schon geschrieben ist, bleibt erhalten.
+            capture::log(&format!("Aufnahme abgebrochen: {e}"));
+            drop(slot);
+            if let Some(tape) = self.stop_tape() {
+                (self.on_tape_cut)(tape);
             }
         }
     }
 }
+
+/// Rohdatei einer laufenden Aufnahme. Nach einem Absturz lassen sich solche Dateien noch retten.
+pub const TAPE_SUFFIX: &str = ".aufnahme.ts";

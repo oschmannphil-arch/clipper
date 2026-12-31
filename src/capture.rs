@@ -1,12 +1,13 @@
+//! Startet ffmpeg zum Aufnehmen und sucht die schnellste Variante, die auf diesem PC läuft.
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::OnceLock;
 
-use crate::ring::{PACKET, Ring};
-use crate::settings::Settings;
+use crate::ring::PACKET;
+use crate::settings::{Encoder, Settings};
+use crate::sources::{Grab, Rect, Target};
 
 static LOG: OnceLock<File> = OnceLock::new();
 
@@ -24,64 +25,10 @@ pub fn log(message: &str) {
     }
 }
 
-pub enum DetectError {
-    NoFfmpeg,
-    NothingWorks,
-}
-
-/// Eine Aufnahme-Variante: ffmpeg-Argumente für Eingang und Encoder.
-pub struct Video {
-    input: String,
-    encoder: String,
-}
-
-impl Video {
-    /// Name für die Oberfläche.
-    pub fn name(&self) -> &'static str {
-        [("nvenc", "NVIDIA"), ("amf", "AMD"), ("qsv", "Intel")]
-            .iter()
-            .find(|(codec, _)| self.encoder.contains(codec))
-            .map_or("CPU", |(_, name)| name)
-    }
-}
-
-#[cfg(windows)]
-fn candidates(fps: u32) -> Vec<Video> {
-    let ddagrab = format!("-f lavfi -i ddagrab=framerate={fps}");
-    let gdigrab = format!("-f gdigrab -framerate {fps} -i desktop");
-    let nvenc = "-c:v h264_nvenc -preset p4 -forced-idr 1";
-    let amf = "-c:v h264_amf -usage lowlatency_high_quality";
-    let qsv = "-c:v h264_qsv -preset fast";
-    let x264 = "-c:v libx264 -preset superfast";
-    let download = "-vf hwdownload,format=bgra,format=nv12";
-    // Beste zuerst: Bild bleibt auf der GPU, dann Umweg über den RAM, dann reine CPU.
-    [
-        (&ddagrab, nvenc.to_string()),
-        (&ddagrab, amf.to_string()),
-        (&ddagrab, format!("{download} {nvenc}")),
-        (&ddagrab, format!("{download} {amf}")),
-        (&ddagrab, format!("{download} {qsv}")),
-        (&ddagrab, format!("{download} {x264}")),
-        (&gdigrab, format!("-vf format=yuv420p {x264}")),
-    ]
-    .map(|(input, encoder)| Video { input: input.clone(), encoder })
-    .into()
-}
-
-#[cfg(not(windows))]
-fn candidates(fps: u32) -> Vec<Video> {
-    let display = std::env::var("DISPLAY").unwrap_or(":0".into());
-    let input = format!("-f x11grab -framerate {fps} -i {display}");
-    ["-c:v h264_nvenc -preset p4 -forced-idr 1", "-vf format=yuv420p -c:v libx264 -preset superfast"]
-        .map(|encoder| Video { input: input.clone(), encoder: encoder.into() })
-        .into()
-}
-
-pub fn ffmpeg(args: &str) -> Command {
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-loglevel", "error"]).args(args.split_whitespace());
-    cmd.stdin(Stdio::null());
-    cmd.stderr(LOG.get().and_then(|f| f.try_clone().ok()).map_or(Stdio::null(), Stdio::from));
+/// Programm ohne aufblitzendes Konsolenfenster.
+pub fn command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -91,87 +38,252 @@ pub fn ffmpeg(args: &str) -> Command {
     cmd
 }
 
-fn works(args: &str) -> io::Result<bool> {
-    Ok(ffmpeg(args).stdout(Stdio::null()).status()?.success())
+/// Windows sucht zuerst neben der eigenen .exe, dort legt der Installer ffmpeg ab.
+pub fn ffmpeg(args: &str) -> Command {
+    let mut cmd = command("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error"]).args(args.split_whitespace());
+    cmd.stdin(Stdio::null());
+    if cfg!(test) {
+        return cmd; // Fehler gehören in die Testausgabe
+    }
+    cmd.stderr(LOG.get().and_then(|f| f.try_clone().ok()).map_or(Stdio::null(), Stdio::from));
+    cmd
 }
 
-/// Probiert die Varianten echt aus und nimmt die erste, die auf diesem PC läuft.
-pub fn detect(fps: u32) -> Result<Video, DetectError> {
-    for video in candidates(fps) {
-        log(&format!("Teste {} {}", video.input, video.encoder));
-        let ok = works(&format!("{} {} -frames:v 5 -f null -", video.input, video.encoder)).map_err(|e| {
-            log(&format!("ffmpeg startet nicht: {e}"));
-            DetectError::NoFfmpeg
-        })?;
-        if ok {
-            log("Funktioniert");
-            return Ok(video);
+fn works(args: &str) -> Result<bool, DetectError> {
+    let status = ffmpeg(args).stdout(Stdio::null()).status().map_err(|e| {
+        log(&format!("ffmpeg startet nicht: {e}"));
+        DetectError::NoFfmpeg
+    })?;
+    log(&format!("{} {args}", if status.success() { "geht:      " } else { "geht nicht:" }));
+    Ok(status.success())
+}
+
+pub enum DetectError {
+    NoFfmpeg,
+    NothingWorks,
+}
+
+/// Eine Aufnahme-Variante: ffmpeg-Argumente für Bildquelle und Encoder.
+#[derive(Clone)]
+pub struct Video {
+    label: String,
+    input: String,
+    output: String,
+    /// Fensteraufnahme liefert nur neue Bilder. Fehlende aufzufüllen gäbe nach einer
+    /// Pause einen Stau, also behalten ihre Bilder den eigenen Zeitpunkt.
+    steady: bool,
+    pub encoder: Encoder,
+}
+
+struct Input {
+    label: &'static str,
+    args: String,
+    /// Bilder liegen auf der Grafikkarte.
+    gpu: bool,
+    /// Muss noch auf die Zielgröße gebracht werden.
+    scale: bool,
+    steady: bool,
+}
+
+/// Zielgröße mit geraden Zahlen, ohne kleine Bilder aufzublasen.
+pub fn output_size(rect: Rect, resolution: u32) -> (u32, u32) {
+    let h = if resolution == 0 || resolution >= rect.h { rect.h } else { resolution };
+    let w = (rect.w as u64 * h as u64 / rect.h.max(1) as u64) as u32;
+    ((w & !1).max(2), (h & !1).max(2))
+}
+
+fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
+    let Rect { x, y, w, h } = target.rect;
+    let scale = size != (w, h);
+    if !cfg!(windows) {
+        let display = std::env::var("DISPLAY").unwrap_or(":0".into());
+        let args = format!("-f x11grab -framerate {fps} -video_size {w}x{h} -i {display}+{x},{y}");
+        return vec![Input { label: "x11", args, gpu: false, scale, steady: true }];
+    }
+    let gfx = |handle: String| Input {
+        label: "gfx",
+        args: format!(
+            "-f lavfi -i gfxcapture={handle}:max_framerate={fps}:width={}:height={}:resize_mode=scale_aspect",
+            size.0, size.1
+        ),
+        gpu: true,
+        scale: false,
+        steady: false,
+    };
+    match target.grab {
+        Grab::Screen { handle, primary } => {
+            let mut list = vec![gfx(format!("hmonitor={handle}"))];
+            if primary {
+                let args = format!("-f lavfi -i ddagrab=framerate={fps}");
+                let dda = Input { label: "dda", args, gpu: true, scale, steady: true };
+                // Verkleinern kann gfxcapture gleich selbst, sonst ist ddagrab die bessere Wahl.
+                list.insert(usize::from(scale), dda);
+            }
+            let args = format!("-f gdigrab -framerate {fps} -offset_x {x} -offset_y {y} -video_size {w}x{h} -i desktop");
+            list.push(Input { label: "gdi", args, gpu: false, scale, steady: true });
+            list
+        }
+        Grab::Window { handle } => {
+            let args = format!("-f gdigrab -framerate {fps} -i hwnd={handle}");
+            // Mit GDI bleiben viele Spiele schwarz, aber besser als gar keine Aufnahme.
+            vec![
+                gfx(format!("hwnd={handle}")),
+                Input { label: "gdi", args, gpu: false, scale: true, steady: true },
+            ]
+        }
+    }
+}
+
+fn encoder_args(encoder: Encoder) -> &'static str {
+    match encoder {
+        Encoder::Nvenc => "-c:v h264_nvenc -preset p4 -forced-idr 1",
+        Encoder::Amf => "-c:v h264_amf -usage lowlatency_high_quality -forced_idr 1",
+        Encoder::Qsv => "-c:v h264_qsv -preset fast -forced_idr 1",
+        Encoder::Cpu | Encoder::Auto => "-c:v libx264 -preset superfast",
+    }
+}
+
+const HARDWARE: [Encoder; 3] = [Encoder::Nvenc, Encoder::Amf, Encoder::Qsv];
+
+/// Alle Varianten für eine Bildquelle, die schnellste zuerst.
+fn variants(input: &Input, chosen: Encoder, (w, h): (u32, u32)) -> Vec<Video> {
+    let encoders = match chosen {
+        Encoder::Auto => vec![Encoder::Nvenc, Encoder::Amf, Encoder::Qsv, Encoder::Cpu],
+        Encoder::Cpu => vec![Encoder::Cpu],
+        // Läuft der gewünschte Encoder nicht, ist eine Aufnahme mit der CPU besser als keine.
+        hardware => vec![hardware, Encoder::Cpu],
+    };
+    let mut list = Vec::new();
+    let mut add = |encoder: Encoder, path: &str, filter: String| {
+        list.push(Video {
+            label: format!("{}/{encoder:?}/{path}", input.label),
+            input: input.args.clone(),
+            output: format!("{filter} {}", encoder_args(encoder)),
+            steady: input.steady,
+            encoder,
+        });
+    };
+    let hardware: Vec<Encoder> = encoders.iter().copied().filter(|e| HARDWARE.contains(e)).collect();
+    if input.gpu {
+        // Bild bleibt auf der Grafikkarte.
+        for encoder in &hardware {
+            match (encoder, input.scale) {
+                (Encoder::Qsv, false) => add(*encoder, "gpu", "-vf hwmap=derive_device=qsv,format=qsv".into()),
+                (Encoder::Qsv, true) => {}
+                (_, false) => add(*encoder, "gpu", String::new()),
+                (_, true) => add(*encoder, "gpu", format!("-vf scale_d3d11={w}:{h}:format=nv12")),
+            }
+        }
+    }
+    // Umweg über den Arbeitsspeicher.
+    let download = if input.gpu { "hwdownload,format=bgra," } else { "" };
+    let scale = if input.scale { format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:-1:-1,") } else { String::new() };
+    for encoder in encoders {
+        let format = if encoder == Encoder::Cpu { "yuv420p" } else { "nv12" };
+        add(encoder, "ram", format!("-vf {download}{scale}format={format}"));
+    }
+    list
+}
+
+/// Welche Hardware-Encoder dieser PC hat.
+pub fn hardware_encoders() -> Vec<Encoder> {
+    let test = |e: &Encoder| works(&format!("-f lavfi -i color=s=640x360 -frames:v 3 -vf format=nv12 {} -f null -", encoder_args(*e)));
+    HARDWARE.into_iter().filter(|e| test(e).unwrap_or(false)).collect()
+}
+
+/// Probiert die Varianten echt aus. `known` merkt sich, was schon einmal ging, denn jeder Versuch
+/// kostet einen halben Augenblick und nach jedem Spielstart wird neu gesucht.
+pub fn detect(settings: &Settings, target: &Target, known: &mut Vec<String>) -> Result<Video, DetectError> {
+    let size = output_size(target.rect, settings.resolution);
+    let test = |v: &Video| works(&format!("{} {} -frames:v 3 -f null -", v.input, v.output));
+    let inputs = inputs(target, size, settings.fps);
+
+    let all = inputs.iter().flat_map(|i| variants(i, settings.encoder, size));
+    let mut familiar = all.filter(|v| known.contains(&v.label));
+    if let Some(video) = familiar.next()
+        && test(&video)?
+    {
+        return Ok(video);
+    }
+    for input in &inputs {
+        // Geht schon die Bildquelle nicht, spart das alle Encoder-Versuche.
+        if !works(&format!("{} -frames:v 1 -f null -", input.args))? {
+            continue;
+        }
+        for video in variants(input, settings.encoder, size) {
+            if test(&video)? {
+                known.retain(|label| !label.starts_with(input.label));
+                known.push(video.label.clone());
+                return Ok(video);
+            }
         }
     }
     Err(DetectError::NothingWorks)
 }
 
-fn record_args(video: &Video, audio: Option<&str>, settings: &Settings) -> String {
-    let Settings { fps, mbit, .. } = settings;
+/// Startet die Aufnahme. Ton kommt über stdin, der fertige TS-Strom über stdout.
+pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<Child> {
+    let kbit = settings.kbit(height);
+    let tracks: &[&str] = if settings.audio.separate { &["mix", "game", "mic", "discord"] } else { &["mix"] };
     // Beide Eingänge bekommen Systemzeit als Zeitstempel; -isync hält Ton und Bild damit synchron.
-    let audio = audio.map_or(String::new(), |a| {
-        format!("-use_wallclock_as_timestamps 1 -isync 0 -thread_queue_size 512 {a} -af aresample=async=1 -c:a aac -b:a 192k -ac 2")
-    });
-    format!(
-        "-use_wallclock_as_timestamps 1 {} {audio} {} -b:v {mbit}M -maxrate {mbit}M -bufsize {mbit}M \
-         -g {fps} -bf 0 -fps_mode cfr -r {fps} -bsf:v dump_extra -flush_packets 1 -f mpegts pipe:1",
-        video.input, video.encoder
-    )
+    let mut args = format!(
+        "-use_wallclock_as_timestamps 1 {} -use_wallclock_as_timestamps 1 -isync 0 -thread_queue_size 512 {} ",
+        video.input,
+        crate::audio::FFMPEG_INPUT
+    );
+    let mut graph = format!("[1:a]aresample=async=1,asplit={}", tracks.len());
+    for name in tracks {
+        graph += &format!("[{name}_in]");
+    }
+    for (i, name) in tracks.iter().enumerate() {
+        graph += &format!(";[{name}_in]pan=stereo|c0=c{}|c1=c{}[{name}]", 2 * i, 2 * i + 1);
+    }
+    args += &format!("-filter_complex {graph} -map 0:v ");
+    for name in tracks {
+        args += &format!("-map [{name}] ");
+    }
+    let sync = if video.steady { format!("-fps_mode cfr -r {}", settings.fps) } else { "-fps_mode vfr".into() };
+    args += &format!(
+        "{} -b:v {kbit}k -maxrate {kbit}k -bufsize {kbit}k -g {} -force_key_frames expr:gte(t,n_forced) -bf 0 {sync} \
+         -bsf:v dump_extra -c:a aac -b:a 160k -max_interleave_delta 1000000 -flush_packets 1 -f mpegts pipe:1",
+        video.output,
+        settings.fps * 2,
+    );
+    ffmpeg(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
 }
 
-/// Nimmt auf, bis `stop` es verlangt, ffmpeg endet oder das Audiogerät wegfällt.
-pub fn record(video: &Video, settings: &Settings, ring: &Mutex<Ring>, stop: impl Fn() -> bool) -> io::Result<()> {
-    #[cfg(windows)]
-    let loopback = crate::loopback::Loopback::open()
-        .inspect_err(|e| log(&format!("Kein Systemton: {e}")))
-        .ok();
-    #[cfg(windows)]
-    let audio = loopback.as_ref().map(|l| l.ffmpeg_input());
-    #[cfg(not(windows))]
-    let audio = {
-        let monitor = "-f pulse -i @DEFAULT_MONITOR@";
-        let ok = works(&format!("{monitor} -t 0.1 -f null -"))?;
-        if !ok {
-            log("Kein Systemton: PulseAudio/PipeWire nicht erreichbar");
-        }
-        ok.then(|| monitor.to_string())
-    };
-
-    let mut cmd = ffmpeg(&record_args(video, audio.as_deref(), settings));
-    cmd.stdout(Stdio::piped());
-    #[cfg(windows)]
-    if loopback.is_some() {
-        cmd.stdin(Stdio::piped());
-    }
-    let mut child = cmd.spawn()?;
-    #[cfg(windows)]
-    if let (Some(l), Some(pipe)) = (&loopback, child.stdin.take()) {
-        l.feed(pipe);
-    }
-
-    let result = read_packets(&mut child, ring, || {
-        #[cfg(windows)]
-        if loopback.as_ref().is_some_and(|l| l.lost()) {
-            return true;
-        }
-        stop()
-    });
-    let _ = child.kill();
-    child.wait()?;
-    result
-}
-
-fn read_packets(child: &mut Child, ring: &Mutex<Ring>, stop: impl Fn() -> bool) -> io::Result<()> {
-    let mut out = BufReader::with_capacity(PACKET * 512, child.stdout.take().unwrap());
+/// Gibt jedes TS-Paket weiter, bis `sink` `false` liefert oder ffmpeg endet.
+pub fn read_packets(out: impl Read, mut sink: impl FnMut(&[u8; PACKET]) -> bool) -> io::Result<()> {
+    let mut out = BufReader::with_capacity(PACKET * 512, out);
     let mut packet = [0; PACKET];
-    while !stop() {
+    loop {
         out.read_exact(&mut packet)?;
-        ring.lock().unwrap().push(&packet, Instant::now());
+        if !sink(&packet) {
+            return Ok(());
+        }
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_even_and_never_upscaled() {
+        let rect = |w, h| Rect { x: 0, y: 0, w, h };
+        assert_eq!(output_size(rect(2560, 1440), 1080), (1920, 1080));
+        assert_eq!(output_size(rect(1920, 1080), 1440), (1920, 1080));
+        assert_eq!(output_size(rect(3440, 1440), 720), (1720, 720));
+        assert_eq!(output_size(rect(1367, 769), 0), (1366, 768));
+    }
+
+    #[test]
+    fn chosen_encoder_falls_back_to_cpu_only() {
+        let input = Input { label: "gfx", args: String::new(), gpu: true, scale: false, steady: false };
+        let kinds = |e| variants(&input, e, (1920, 1080)).iter().map(|v| v.encoder).collect::<Vec<_>>();
+        assert_eq!(kinds(Encoder::Amf), [Encoder::Amf, Encoder::Amf, Encoder::Cpu]);
+        assert_eq!(kinds(Encoder::Cpu), [Encoder::Cpu]);
+        assert_eq!(kinds(Encoder::Auto)[..3], HARDWARE);
+    }
 }

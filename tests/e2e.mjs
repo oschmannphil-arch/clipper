@@ -1,0 +1,266 @@
+// Installiert clipper auf einem Windows-Testrechner und bedient die echte App von außen.
+// Nur für Wegwerf-Rechner gedacht: legt Dateien im Benutzerordner an und beendet Programme.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { chromium } from "playwright-core";
+
+const env = process.env;
+const app = path.join(env.LOCALAPPDATA, "clipper", "clipper.exe");
+const clips = path.join(env.USERPROFILE, "Videos", "Clips");
+const log = path.join(env.LOCALAPPDATA, "dev.clipper.desktop", "logs", "clipper.log");
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+fs.mkdirSync("bericht", { recursive: true });
+
+let failed = 0;
+function check(name, ok, detail) {
+  if (!ok) failed++;
+  console.log(`${ok ? "ok    " : "FEHLER"} ${name}${ok && detail === undefined ? "" : `: ${JSON.stringify(detail)}`}`);
+}
+async function until(what, seconds, test) {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(250)) {
+    const value = await test();
+    if (value) return value;
+  }
+  throw new Error(`Zeit abgelaufen: ${what}`);
+}
+
+const ps = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
+const codes = { Alt: 0x12, F8: 0x77, F9: 0x78 };
+function press(...keys) {
+  const events = [...keys.map((k) => `[Win.K]::keybd_event(${codes[k]},0,0,[UIntPtr]::Zero)`),
+    "Start-Sleep -Milliseconds 60", ...keys.reverse().map((k) => `[Win.K]::keybd_event(${codes[k]},0,2,[UIntPtr]::Zero)`)];
+  ps(`Add-Type -Namespace Win -Name K -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'; ${events.join("; ")}`);
+}
+const running = (name) => Number(ps(`@(Get-Process ${name} -ErrorAction Ignore).Count`));
+const kill = (name) => spawnSync("taskkill", ["/F", "/IM", `${name}.exe`]);
+
+function files(kind = ".mp4") {
+  if (!fs.existsSync(clips)) return [];
+  return fs.readdirSync(clips, { recursive: true }).filter((f) => f.endsWith(kind) && !f.startsWith("."))
+    .map((f) => path.join(clips, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+}
+/** Wartet auf eine neue Datei, während `action` läuft. */
+async function created(kind, action) {
+  const before = new Set(files(kind));
+  await action();
+  return until(`neue Datei ${kind}`, 40, () => files(kind).find((f) => !before.has(f)));
+}
+function probe(file) {
+  const out = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", file], { encoding: "utf8" }));
+  const video = out.streams.find((s) => s.codec_type === "video");
+  const errors = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-f", "null", "-"], { encoding: "utf8" }).stderr;
+  // Helligkeit und Kontrast des letzten Bildes, damit ein schwarzes Bild auffällt.
+  const stats = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vf", "signalstats,metadata=print:file=-", "-an", "-f", "null", "-"], { encoding: "utf8" }).stdout;
+  const last = (key) => Number([...stats.matchAll(new RegExp(`${key}=([\\d.]+)`, "g"))].at(-1)?.[1]);
+  return { seconds: Number(out.format.duration), width: video.width, height: video.height, fps: video.avg_frame_rate,
+    audio: out.streams.filter((s) => s.codec_type === "audio").length, bytes: fs.statSync(file).size,
+    contrast: last("YHIGH") - last("YLOW"), errors };
+}
+
+// ---------- Installieren und starten ----------
+
+const setup = fs.readdirSync("target/release/bundle/nsis").find((f) => f.endsWith("-setup.exe"));
+execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
+await until("Installation", 60, () => fs.existsSync(app));
+check("ffmpeg liegt neben der App", fs.existsSync(path.join(path.dirname(app), "ffmpeg.exe")));
+
+let browser, main, overlay;
+async function start(...args) {
+  // Ohne den PATH des Testrechners, damit wirklich das mitgelieferte ffmpeg läuft.
+  const child = spawn(app, args, { detached: true, stdio: "ignore", env: { ...env, PATH: `${env.SystemRoot}\\System32`, Path: undefined,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" } });
+  child.unref();
+  browser = await until("WebView2", 60, () => chromium.connectOverCDP("http://127.0.0.1:9222").catch(() => null));
+  const page = (test) => until("Fenster", 30, () => browser.contexts()[0].pages().find((p) => test(p.url())));
+  overlay = await page((url) => url.includes("overlay"));
+  main = await page((url) => !url.includes("overlay") && url.startsWith("http"));
+  main.setDefaultTimeout(15000);
+  main.on("pageerror", (e) => check("Fehler in der Oberfläche", false, e.message));
+}
+const state = () => main.evaluate(() => window.__TAURI__.core.invoke("state"));
+const buffered = (seconds) => until(`${seconds} s im Puffer`, 90, async () => (await state()).buffered >= seconds);
+const show = () => main.click("#filters >> text=Alle");
+const settings = () => main.click("#open-settings");
+const pick = (label, value) => main.selectOption(`select[aria-label="${label}"]`, value);
+const row = (text) => main.locator(".row", { hasText: text });
+
+let game;
+try {
+  await start();
+  await until("Aufnahme", 90, async () => (await state()).status.state === "recording");
+  const first = await state();
+  check("Aufnahme läuft", true, first.status);
+  check("Tasten frei", first.taken.length === 0, first.taken);
+  await settings();
+  await until("Encoder gesucht", 60, async () => (await state()).encoders);
+  const choices = await main.evaluate(() => window.__TAURI__.core.invoke("choices"));
+  check("Bildschirm gefunden", choices.monitors.length >= 1, { ...choices, windows: choices.windows.map((w) => w.title) });
+
+  // ---------- Clips, Screenshot, Aufnahme ----------
+  await main.fill('input[aria-label="Länge in Sekunden"] >> nth=0', "10");
+  await main.press('input[aria-label="Länge in Sekunden"] >> nth=0', "Enter");
+  await main.click("text=720p");
+  await until("neue Auflösung", 60, async () => (await state()).status.height === 720);
+  await buffered(12);
+  await show();
+
+  let file = await created(".mp4", () => press("F8"));
+  let info = probe(file);
+  check("F8 speichert 10 s in 720p mit vier Tonspuren", info.seconds >= 9 && info.seconds < 13 && info.height === 720 && info.audio === 4 && !info.errors, info);
+  await until("Kachel", 10, () => main.locator(".clip").count());
+  check("Einblendung", (await overlay.textContent("#message")).startsWith("Clip gespeichert"), await overlay.textContent("#message"));
+  const F9 = await created(".mp4", () => press("F9"));
+  check("F9 speichert mehr als F8", probe(F9).seconds > info.seconds, probe(F9).seconds);
+
+  const png = await created(".png", () => press("Alt", "F8"));
+  check("Screenshot", probe(png).height === 720 && probe(png).contrast > 5, png);
+
+  press("Alt", "F9");
+  await until("Aufnahme an", 10, async () => (await state()).taping != null);
+  await sleep(6000);
+  file = await created(".mp4", () => press("Alt", "F9"));
+  info = probe(file);
+  check("Aufnahme mit Start und Stopp", info.seconds >= 5 && !info.errors, info);
+
+  // ---------- Spiel erkennen ----------
+  const folder = path.join(env.RUNNER_TEMP, "steamapps", "common", "Test Spiel");
+  fs.mkdirSync(folder, { recursive: true });
+  const ffplay = ps("(Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName");
+  fs.copyFileSync(ffplay, path.join(folder, "testspiel.exe"));
+  game = spawn(path.join(folder, "testspiel.exe"), ["-loglevel", "error", "-window_title", "Test Spiel Fenster", "-f", "lavfi", "-i", "testsrc2=s=800x450:r=30"],
+    { stdio: "ignore", env: { ...env, SDL_RENDER_DRIVER: "software", SDL_AUDIODRIVER: "dummy" } });
+  await sleep(3000);
+  ps("(New-Object -ComObject WScript.Shell).AppActivate('Test Spiel Fenster')");
+  await until("Spiel erkannt", 20, async () => (await state()).game === "Test Spiel");
+  check("Spiel erkannt", true);
+  await sleep(3000);
+  await until("Spiel wird aufgenommen", 60, async () => (await state()).status.state === "recording" && (await state()).buffered < 8);
+  await buffered(10);
+  file = await created(".mp4", () => press("F8"));
+  info = probe(file);
+  check("Clip im Ordner des Spiels", path.basename(path.dirname(file)) === "Test Spiel", file);
+  check("Spielbild ist zu sehen", info.contrast > 60 && !info.errors, info);
+
+  await settings();
+  const option = await until("Fenster in der Liste", 20, async () => {
+    await show(); await settings(); await sleep(500);
+    return main.locator('select[aria-label="Was aufnehmen"] option', { hasText: "Test Spiel Fenster" }).getAttribute("value").catch(() => null);
+  });
+  await pick("Was aufnehmen", option);
+  await until("Fenster wird aufgenommen", 60, async () => (await state()).status.state === "recording");
+  check("Fenster als Quelle", (await state()).settings.source.kind === "window", (await state()).settings.source);
+  game.kill();
+  await until("wartet auf das Fenster", 30, async () => (await state()).status.state === "waiting");
+  check("Fenster zu, clipper wartet", true);
+  await pick("Was aufnehmen", "monitor:0");
+  await buffered(3);
+
+  // ---------- Bibliothek und Editor ----------
+  await show();
+  await main.fill("#search", "test spiel");
+  await until("Suche", 5, async () => (await main.locator(".clip").count()) === 1);
+  await main.click(".clip .open");
+  await until("Wiedergabe", 20, () => main.evaluate(() => document.querySelector("#player-media video")?.currentTime > 0.5));
+  check("Clip spielt in der App", true);
+  await main.fill("#player-title", "Größter Sieg");
+  await main.press("#player-title", "Enter");
+  const renamed = path.join(clips, "Test Spiel", "Größter Sieg.mp4");
+  await until("umbenannt", 10, () => fs.existsSync(renamed));
+  await main.fill("#player-tags", "sieg, knapp");
+  await main.press("#player-tags", "Enter");
+  await main.click("#player-star");
+  await until("Favorit", 10, () => { const m = JSON.parse(fs.readFileSync(path.join(clips, ".clipper.json"), "utf8"))["Test Spiel/Größter Sieg.mp4"]; return m?.favorite && m.tags.length === 2; });
+  check("Umbenennen, Tags und Favorit", true);
+
+  await main.click("#player-copy");
+  await sleep(500);
+  const clipboard = ps("(Get-Clipboard -Format FileDropList).Name");
+  check("Clip in der Zwischenablage", clipboard.endsWith("Sieg.mp4"), clipboard);
+
+  file = await created(".mp4", () => main.click("#player-small"));
+  await until("Fortschritt zu", 60, async () => !(await main.locator("#job").isVisible()));
+  check("Export unter 10 MB", probe(file).bytes <= 10e6 && !probe(file).errors, probe(file));
+
+  const original = fs.readFileSync(renamed);
+  await main.click("#player-edit");
+  await main.waitForSelector("#editor:not([hidden])");
+  await until("Vorschau geladen", 20, () => main.evaluate(() => document.getElementById("preview").readyState >= 2));
+  await main.evaluate(() => { document.getElementById("preview").currentTime = 4; });
+  await sleep(700);
+  await main.click("#split");
+  await main.selectOption("#speed", "0.5");
+  await main.locator("#trim-end").evaluate((e) => { e.value = 6; e.dispatchEvent(new Event("input")); });
+  await main.click("#add-text");
+  await main.keyboard.type("Tor: 100 % 'ä'");
+  await main.selectOption("#sequence select", { index: 2 });
+  await until("dritter Abschnitt", 10, async () => (await main.locator(".block").count()) === 3);
+  const total = (await main.textContent("#clock")).split(" von ")[1].split(":").reduce((a, b) => a * 60 + Number(b), 0);
+  await main.screenshot({ path: "bericht/editor.png" });
+  file = await created(".mp4", () => main.click("#export"));
+  info = probe(file);
+  check("Schnitt mit Zeitlupe, Text und zweitem Clip", Math.abs(info.seconds - total) < 1.6 && !info.errors, { ...info, erwartet: total });
+  check("Original unverändert", fs.readFileSync(renamed).equals(original));
+
+  if (env.TEST_UPLOAD === "true") {
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30", "-t", "1", "-pix_fmt", "yuv420p", path.join(clips, "Testbild.mp4")]);
+    const link = await main.evaluate(() => window.__TAURI__.core.invoke("upload_clip", { id: "Testbild.mp4", hours: 1 }).catch((e) => `Fehler: ${e}`));
+    check("Link erstellt", link.startsWith("https://"), link);
+    const answer = link.startsWith("https://") ? await fetch(link) : null;
+    check("Link liefert den Clip", answer?.ok && Number(answer.headers.get("content-length")) === fs.statSync(path.join(clips, "Testbild.mp4")).size, answer?.status);
+  }
+
+  // ---------- Einstellungen ----------
+  await settings();
+  await main.screenshot({ path: "bericht/einstellungen.png" });
+  const run = () => ps("(Get-ItemProperty HKCU:/Software/Microsoft/Windows/CurrentVersion/Run).clipper");
+  await row("Mit Windows starten").locator("input").click();
+  await until("Autostart an", 10, () => run().includes("--tray"));
+  await row("Mit Windows starten").locator("input").click();
+  await until("Autostart aus", 10, () => run() === "");
+  check("Autostart an und aus", true);
+  await row("Aufnahme starten und beenden").locator(".key").click();
+  await main.keyboard.press("F8");
+  await sleep(400);
+  check("Doppelte Taste wird abgelehnt", (await main.textContent("#toast")).includes("doppelt"), await main.textContent("#toast"));
+  const update = await main.evaluate(() => window.__TAURI__.core.invoke("check_update").catch((e) => `Fehler: ${e}`));
+  check("Updatesuche antwortet", update === null || typeof update === "string" || update.version, update);
+
+  // ---------- Abstürze ----------
+  kill("ffmpeg");
+  await until("Neustart nach ffmpeg-Absturz", 60, async () => (await state()).status.state === "recording" && running("ffmpeg") > 0);
+  check("Aufnahme erholt sich", true);
+  await show();
+  await main.click("#record");
+  await until("Aufnahme an", 10, async () => (await state()).taping >= 4);
+  const before = files().length;
+  await browser.close();
+  kill("clipper");
+  await sleep(2500);
+  check("Kein ffmpeg bleibt übrig", running("ffmpeg") === 0);
+  await start("--tray");
+  await until("gerettete Aufnahme", 40, () => files().length === before + 1);
+  check("Aufnahme nach Absturz gerettet", !probe(files()[0]).errors, probe(files()[0]));
+  const visible = () => ps("(Get-Process clipper).MainWindowTitle") === "clipper";
+  check("Startet unsichtbar im Infobereich", !visible());
+  spawnSync(app, [], { timeout: 10000 });
+  await until("Fenster nach zweitem Start", 15, visible);
+  check("Zweiter Start holt das Fenster", true);
+  await show();
+  await sleep(2500);
+  await main.screenshot({ path: "bericht/bibliothek.png" });
+} catch (error) {
+  check("Ablauf", false, error.stack);
+  await main?.screenshot({ path: "bericht/abbruch.png" }).catch(() => {});
+} finally {
+  game?.kill();
+  spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "gdigrab", "-i", "desktop", "-frames:v", "1", "bericht/desktop.png"]);
+  await browser?.close().catch(() => {});
+  kill("clipper");
+  if (fs.existsSync(log)) {
+    fs.copyFileSync(log, "bericht/clipper.log");
+    console.log(fs.readFileSync(log, "utf8"));
+  }
+}
+console.log(failed ? `${failed} Prüfungen fehlgeschlagen` : "Alles bestanden");
+process.exit(failed ? 1 : 0);

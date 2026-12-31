@@ -4,91 +4,169 @@
 <meta charset="utf-8">
 <title>clipper</title>
 <link rel="stylesheet" href="style.css">
-<script src="app.js" defer></script>
+<script type="module" src="main.js"></script>
 </head>
 <body>
 
-<header>
-  <div class="live">
-    <p id="status" role="status"></p>
-    <div class="tools">
-      <button id="pause" class="quiet"></button>
-      <button id="open-settings" class="quiet">Einstellungen</button>
-    </div>
-  </div>
-  <div class="strip-row">
-    <div id="strip" role="img"><div id="fill"></div></div>
-    <button id="save" class="primary">Clip speichern <kbd id="save-key"></kbd></button>
-  </div>
-  <div id="notice" role="alert" hidden></div>
-</header>
+<nav id="rail" aria-label="Bibliothek">
+  <div id="filters"></div>
+  <div id="games"></div>
+  <button id="open-settings" class="rail-item">Einstellungen</button>
+</nav>
 
-<main>
-  <div id="empty" hidden>
-    <h1>Noch keine Clips</h1>
-    <p id="empty-hint"></p>
+<div id="stage">
+  <header>
+    <div class="live">
+      <p id="status" role="status"></p>
+      <button id="pause" class="quiet"></button>
+      <button id="screenshot" class="quiet">Screenshot</button>
+      <button id="record" class="quiet"></button>
+    </div>
+    <div class="strip-row">
+      <div id="strip" role="img"><div id="fill"></div><div id="marks"></div></div>
+      <button id="save" class="primary">Clip speichern</button>
+    </div>
+    <div id="notice" role="alert" hidden></div>
+  </header>
+
+  <main id="library">
+    <div id="toolbar">
+      <input id="search" type="search" placeholder="Name, Spiel oder Tag suchen" aria-label="Clips durchsuchen">
+      <div id="tags"></div>
+      <label class="inline">Sortieren
+        <select id="sort">
+          <option value="date">Neueste zuerst</option>
+          <option value="game">Nach Spiel</option>
+          <option value="size">Größte zuerst</option>
+        </select>
+      </label>
+    </div>
+    <div id="empty" hidden><h1></h1><p></p></div>
+    <div id="groups"></div>
+  </main>
+
+  <div id="selection" hidden>
+    <span id="selection-count"></span>
+    <button id="merge">Zusammenfügen</button>
+    <button id="selection-delete" class="quiet danger">Löschen</button>
+    <button id="selection-clear" class="quiet">Auswahl aufheben</button>
   </div>
-  <div id="days"></div>
-</main>
+
+  <main id="settings" hidden></main>
+
+  <main id="editor" hidden>
+    <div class="editor-head">
+      <button id="editor-back" class="quiet">Zurück</button>
+      <input id="project-title" aria-label="Name der Kopie">
+    </div>
+    <div class="editor-body">
+      <div class="editor-left">
+        <div id="screen">
+          <video id="preview"></video>
+          <div id="preview-texts"></div>
+          <audio id="preview-music" loop></audio>
+        </div>
+        <div class="transport">
+          <button id="play">Abspielen</button>
+          <span id="clock"></span>
+          <span class="spacer"></span>
+          <button id="split">Hier teilen</button>
+          <label class="inline">Tempo
+            <select id="speed">
+              <option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="0.75">0,75×</option>
+              <option value="1">Normal</option><option value="1.5">1,5×</option><option value="2">2×</option><option value="4">4×</option>
+            </select>
+          </label>
+        </div>
+        <div id="trim" aria-label="Abschnitt kürzen">
+          <div id="trim-range"></div>
+          <input id="trim-start" type="range" step="0.01" min="0" aria-label="Anfang">
+          <input id="trim-end" type="range" step="0.01" min="0" aria-label="Ende">
+          <div id="playhead"></div>
+        </div>
+        <div id="sequence"></div>
+      </div>
+      <aside id="tools">
+        <section>
+          <h2>Text</h2>
+          <div id="texts"></div>
+          <button id="add-text">Text einfügen</button>
+        </section>
+        <section>
+          <h2>Musik</h2>
+          <p id="music-name" class="hint"></p>
+          <div class="pair"><button id="pick-music">Datei wählen</button><button id="drop-music" class="quiet">Entfernen</button></div>
+          <label id="music-volume-row" class="slider">Lautstärke <input id="music-volume" type="range" min="0" max="1" step="0.01"></label>
+        </section>
+        <section id="mix-section">
+          <h2>Ton</h2>
+          <label class="slider">Spiel <input data-track="0" type="range" min="0" max="2" step="0.05"></label>
+          <label class="slider">Mikrofon <input data-track="1" type="range" min="0" max="2" step="0.05"></label>
+          <label class="slider">Discord <input data-track="2" type="range" min="0" max="2" step="0.05"></label>
+          <p class="hint">Hörst du erst in der gespeicherten Kopie.</p>
+        </section>
+        <section>
+          <h2>Speichern</h2>
+          <label class="inline">Dateigröße
+            <select id="size">
+              <option value="">Beste Qualität</option>
+              <option value="10">Unter 10 MB (Discord)</option>
+              <option value="50">Unter 50 MB (Nitro Basic)</option>
+              <option value="500">Unter 500 MB (Nitro)</option>
+              <option value="own">Eigene Größe</option>
+            </select>
+          </label>
+          <label id="own-size-row" class="inline" hidden>Höchstens <input id="own-size" type="number" min="1" max="10000" value="25"> MB</label>
+          <button id="export" class="primary">Als Kopie speichern</button>
+          <button id="export-parts">Abschnitte einzeln speichern</button>
+          <p class="hint">Das Original bleibt, wie es ist.</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+</div>
 
 <dialog id="player" aria-labelledby="player-title">
-  <video id="player-video" controls></video>
+  <div id="player-media"></div>
+  <div class="player-info">
+    <button id="player-star" class="star"></button>
+    <input id="player-title" aria-label="Name">
+    <input id="player-tags" placeholder="Tags, mit Komma getrennt" aria-label="Tags">
+  </div>
   <footer>
-    <h2 id="player-title"></h2>
+    <button id="player-edit" class="primary">Bearbeiten</button>
+    <button id="player-copy">Kopieren</button>
+    <button id="player-small">Unter 10 MB</button>
+    <button id="player-link">Link erstellen</button>
+    <span class="spacer"></span>
     <button id="player-show" class="quiet">Im Ordner zeigen</button>
     <button id="player-delete" class="quiet danger">Löschen</button>
-    <button id="player-close">Schließen</button>
+    <button id="player-close" class="quiet">Schließen</button>
   </footer>
 </dialog>
 
-<dialog id="settings" aria-labelledby="settings-title">
-  <h2 id="settings-title">Einstellungen</h2>
-  <form>
-    <fieldset>
-      <legend>Clip-Länge</legend>
-      <div class="choices" data-setting="seconds">
-        <label><input type="radio" name="seconds" value="15"><span>15 s</span></label>
-        <label><input type="radio" name="seconds" value="30"><span>30 s</span></label>
-        <label><input type="radio" name="seconds" value="60"><span>1 min</span></label>
-        <label><input type="radio" name="seconds" value="120"><span>2 min</span></label>
-        <label><input type="radio" name="seconds" value="300"><span>5 min</span></label>
-      </div>
-    </fieldset>
-    <fieldset>
-      <legend>Bilder pro Sekunde</legend>
-      <div class="choices" data-setting="fps">
-        <label><input type="radio" name="fps" value="30"><span>30</span></label>
-        <label><input type="radio" name="fps" value="60"><span>60</span></label>
-        <label><input type="radio" name="fps" value="120"><span>120</span></label>
-      </div>
-    </fieldset>
-    <fieldset>
-      <legend>Qualität</legend>
-      <div class="choices" data-setting="mbit">
-        <label><input type="radio" name="mbit" value="10"><span>Kleine Dateien</span></label>
-        <label><input type="radio" name="mbit" value="20"><span>Gut</span></label>
-        <label><input type="radio" name="mbit" value="40"><span>Sehr gut</span></label>
-      </div>
-      <p id="memory" class="hint"></p>
-    </fieldset>
-    <div class="row">
-      <span id="hotkey-label">Taste zum Speichern</span>
-      <button type="button" id="hotkey" aria-labelledby="hotkey-label hotkey"></button>
-    </div>
-    <div class="row">
-      <span>Clip-Ordner<span id="dir" class="hint"></span></span>
-      <span class="pair">
-        <button type="button" id="open-folder" class="quiet">Öffnen</button>
-        <button type="button" id="pick-folder">Ändern</button>
-      </span>
-    </div>
-    <p id="settings-error" class="error" role="alert"></p>
-  </form>
+<dialog id="link" aria-labelledby="link-title">
+  <h2 id="link-title">Link erstellen</h2>
+  <p>clipper lädt den Clip zu litterbox.catbox.moe hoch, einem kostenlosen Dienst. Wer den Link hat, kann den Clip ansehen.</p>
+  <label class="inline">Link gilt
+    <select id="link-hours">
+      <option value="1">1 Stunde</option><option value="12">12 Stunden</option>
+      <option value="24">1 Tag</option><option value="72" selected>3 Tage</option>
+    </select>
+  </label>
   <footer>
-    <button id="open-log" class="quiet">Protokoll öffnen</button>
-    <button id="settings-close" class="primary" autofocus>Fertig</button>
+    <button id="link-cancel" class="quiet">Abbrechen</button>
+    <button id="link-start" class="primary">Hochladen</button>
   </footer>
 </dialog>
+
+<dialog id="job" aria-labelledby="job-title">
+  <h2 id="job-title"></h2>
+  <progress id="job-progress" max="1"></progress>
+  <footer><button id="job-cancel" class="quiet">Abbrechen</button></footer>
+</dialog>
+
+<div id="toast" role="status" popover="manual"></div>
 
 </body>
 </html>

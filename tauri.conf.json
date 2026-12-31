@@ -2,25 +2,54 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "clipper",
   "identifier": "dev.clipper.desktop",
-  "build": { "frontendDist": "ui" },
+  "build": {
+    "frontendDist": "ui"
+  },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
         "title": "clipper",
-        "width": 1120,
-        "height": 740,
-        "minWidth": 620,
-        "minHeight": 480,
+        "width": 1240,
+        "height": 800,
+        "minWidth": 860,
+        "minHeight": 560,
         "theme": "Dark",
-        "backgroundColor": "#1b1928"
+        "backgroundColor": "#1b1928",
+        "visible": false
+      },
+      {
+        "label": "overlay",
+        "title": "clipper overlay",
+        "url": "overlay.html",
+        "width": 380,
+        "height": 72,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false,
+        "contentProtected": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost asset: http://asset.localhost; media-src asset: http://asset.localhost blob:",
-      "assetProtocol": { "enable": true, "scope": [] }
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost asset: http://asset.localhost; img-src 'self' asset: http://asset.localhost; media-src asset: http://asset.localhost blob:",
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
     }
   },
-  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
+  }
 }

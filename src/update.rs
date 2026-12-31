@@ -1,0 +1,112 @@
+//! Sucht auf GitHub nach einer neueren Version und startet deren Installer.
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::capture::command;
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+    /// `sha256:…`, von GitHub berechnet.
+    digest: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Update {
+    pub version: String,
+    #[serde(skip)]
+    url: String,
+    #[serde(skip)]
+    sha256: String,
+}
+
+fn numbers(version: &str) -> Vec<u32> {
+    version.trim_start_matches('v').split('.').map(|n| n.parse().unwrap_or(0)).collect()
+}
+
+fn newer(release: Release, current: &str) -> Option<Update> {
+    if numbers(&release.tag_name) <= numbers(current) {
+        return None;
+    }
+    let asset = release.assets.into_iter().find(|a| a.name.ends_with("-setup.exe"))?;
+    let repository = format!("{}/releases/download/", env!("CARGO_PKG_REPOSITORY"));
+    let sha256 = asset.digest?.strip_prefix("sha256:")?.to_lowercase();
+    asset.browser_download_url.starts_with(&repository).then(|| Update {
+        version: release.tag_name.trim_start_matches('v').to_string(),
+        url: asset.browser_download_url,
+        sha256,
+    })
+}
+
+pub fn check() -> Result<Option<Update>, String> {
+    let repository = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
+    let output = command("curl")
+        .args(["-sSL", "--max-time", "20", "-w", "\n%{http_code}", "-A", "clipper"])
+        .arg(format!("https://api.github.com/repos/{repository}/releases/latest"))
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (body, code) = text.rsplit_once('\n').unwrap_or_default();
+    match code {
+        "200" => {
+            let release = serde_json::from_str(body).map_err(|e| e.to_string())?;
+            Ok(newer(release, env!("CARGO_PKG_VERSION")))
+        }
+        "404" => Err("Keine Version gefunden. Solange das GitHub-Repo privat ist, kann clipper dort nicht nachsehen.".into()),
+        _ => Err("GitHub ist gerade nicht erreichbar.".into()),
+    }
+}
+
+/// Lädt den Installer und prüft ihn gegen die Prüfsumme von GitHub.
+pub fn download(update: &Update) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("clipper-update");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let status = command("curl")
+        .current_dir(&dir)
+        .args(["-sSL", "--fail", "--proto", "=https", "--max-time", "1800", "-o", "clipper-setup.exe", &update.url])
+        .status()
+        .map_err(|e| format!("curl: {e}"))?;
+    let file = dir.join("clipper-setup.exe");
+    let bytes = std::fs::read(&file).unwrap_or_default();
+    let sha256: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if !status.success() || sha256 != update.sha256 {
+        let _ = std::fs::remove_file(&file);
+        return Err("Das Update kam nicht vollständig an. Versuch es später noch einmal.".into());
+    }
+    Ok(file)
+}
+
+/// Installiert ohne Rückfragen und startet clipper danach neu. Danach muss sich das Programm beenden.
+pub fn install(file: &Path) -> Result<(), String> {
+    command(&file.to_string_lossy()).args(["/P", "/R"]).spawn().map(drop).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(tag: &str, url: &str) -> Release {
+        let digest = Some("sha256:AB".into());
+        let asset = Asset { name: "clipper_1.0.0_x64-setup.exe".into(), browser_download_url: url.into(), digest };
+        Release { tag_name: tag.into(), assets: vec![asset] }
+    }
+
+    #[test]
+    fn only_newer_versions_from_our_repository() {
+        let ours = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download/v1.10.0/clipper-setup.exe");
+        let update = newer(release("v1.10.0", ours), "1.9.3").unwrap();
+        assert_eq!((update.version.as_str(), update.sha256.as_str()), ("1.10.0", "ab"));
+        assert!(newer(release("v1.9.3", ours), "1.9.3").is_none());
+        assert!(newer(release("v1.8.0", ours), "1.9.3").is_none());
+        assert!(newer(release("v2.0.0", "https://example.com/clipper-setup.exe"), "1.9.3").is_none());
+    }
+}
