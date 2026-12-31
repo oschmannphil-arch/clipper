@@ -135,8 +135,14 @@ if (env.TEST_UPDATE === "true") {
   await until("Neustart nach dem Update", 60, () => running("clipper") === 1);
   check("Update installiert und neu gestartet", true, installed());
   await browser.close().catch(() => {});
+  const left = () => ps("Get-Process clipper -ErrorAction Ignore | ForEach-Object { \"$($_.Id) seit $($_.StartTime.ToString('HH:mm:ss'))\" }; exit 0");
+  const [before_kill, killed] = [left(), new Date().toTimeString().slice(0, 8)];
   ["clipper", "ffmpeg", "msedgewebview2"].forEach(kill);
   await sleep(3000);
+  // Die stille Installation danach bricht ab, solange noch ein clipper läuft.
+  const after_kill = left();
+  if (after_kill) console.log(`       clipper lief nach dem Beenden weiter: ${after_kill}, vorher ${before_kill}, beendet um ${killed}`);
+  await until("clipper beendet", 20, () => !left() || void kill("clipper"));
 }
 
 execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
