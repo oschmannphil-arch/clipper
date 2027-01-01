@@ -15,7 +15,7 @@ if (!fs.existsSync(dir)) {
 }
 spawn(app, [], { detached: true, stdio: "ignore", env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" } }).unref();
 let b; for (let i = 0; i < 60 && !b; i++) { await sleep(1000); b = await chromium.connectOverCDP("http://127.0.0.1:9222").catch(() => null); }
-const page = b.contexts()[0].pages().find((p) => p.url().startsWith("http"));
+let page; for (let i = 0; i < 60 && !page; i++) { page = b.contexts()[0].pages().find((p) => p.url().startsWith("http")); await sleep(500); }
 await page.waitForFunction(() => document.querySelectorAll(".clip").length >= 60, null, { timeout: 30000 });
 await sleep(4000);
 console.log(process.argv[2], "geöffnet", mem(), "MB");
