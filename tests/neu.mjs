@@ -408,6 +408,11 @@ try {
   const desktop = "bericht/haengt.mp4";
   execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "gdigrab", "-framerate", "10", "-t", "5", "-i", "desktop", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", desktop]);
   const real = view(desktop);
+  const newest = files(".mp4").sort((x, y) => fs.statSync(y).mtimeMs - fs.statSync(x).mtimeMs)[0];
+  for (const [what, file] of [["clip", newest], ["schirm", desktop]]) {
+    const jpg = spawnSync("ffmpeg", ["-v", "error", "-sseof", "-4.5", "-i", file, "-vf", "fps=1,scale=480:-2,tile=2x2", "-frames:v", "1", "-q:v", "8", "-f", "mjpeg", "-"], { maxBuffer: 1e8 }).stdout.toString("base64");
+    for (let i = 0; i < jpg.length; i += 3000) console.log(`JPG ${what} ${jpg.slice(i, i + 3000)}`);
+  }
   check("Auch dann ist im Clip, was auf dem Bildschirm zu sehen ist", seen.colors.endsWith(real.colors.at(-1).repeat(10)) && !/[gs]/.test(seen.colors + real.colors) && (real.fresh <= 10 || seen.fresh > 10), { seen, real });
   check("Kein Clip mit falschem oder stehendem Bild", trouble.length === 0, trouble);
   console.log(fs.readFileSync(log, "utf8").split("\n").filter((line) => /Nimmt auf|ab jetzt|Das Bild|Bild steht|Nichts gesp|Ghost|keine Bilder|unterbrochen|Spiel: /.test(line)).join("\n"));
