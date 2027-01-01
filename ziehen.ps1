@@ -6,14 +6,18 @@ Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinit
 using System; using System.Runtime.InteropServices; using System.Windows.Forms; using System.Drawing; using System.Threading;
 public static class Z {
   [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr ILCreateFromPathW(string path);
-  [DllImport("shell32.dll")] static extern int SHCreateDataObject(IntPtr folder, uint n, IntPtr[] items, IntPtr inner, ref Guid iid, out IntPtr obj);
+  [ComImport, Guid("b63ea76d-1f85-456f-a19c-48159efa858b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IShellItemArray { [PreserveSig] int BindToHandler(IntPtr bc, ref Guid handler, ref Guid iid, out IntPtr obj); }
+  [DllImport("shell32.dll")] static extern int SHCreateShellItemArrayFromIDLists(uint n, IntPtr[] items, out IShellItemArray array);
   [DllImport("shell32.dll")] static extern int SHDoDragDrop(IntPtr hwnd, IntPtr data, IntPtr source, uint effect, out uint done);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   static IntPtr Data(string[] paths) {
     var ids = Array.ConvertAll(paths, ILCreateFromPathW);
-    var iid = new Guid("0000010E-0000-0000-C000-000000000046"); IntPtr obj;
-    Console.WriteLine("SHCreateDataObject: 0x{0:X}", SHCreateDataObject(IntPtr.Zero, (uint)ids.Length, ids, IntPtr.Zero, ref iid, out obj));
+    foreach (var id in ids) Console.WriteLine("Kennung da: " + (id != IntPtr.Zero));
+    var iid = new Guid("0000010E-0000-0000-C000-000000000046"); var handler = new Guid("B8C0BD9F-ED24-455C-83E6-D5390C4FE8C4"); IntPtr obj; IShellItemArray array;
+    Console.WriteLine("SHCreateShellItemArray: 0x{0:X}", SHCreateShellItemArrayFromIDLists((uint)ids.Length, ids, out array));
+    Console.WriteLine("BindToHandler: 0x{0:X}", array.BindToHandler(IntPtr.Zero, ref handler, ref iid, out obj));
     return obj;
   }
   public static void Run(string[] paths) {
