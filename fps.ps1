@@ -20,14 +20,18 @@ public static class Game {
 '@
 $cores = [Environment]::ProcessorCount
 "Kerne: $cores, $((Get-CimInstance Win32_Processor).Name)"
-ffmpeg -version | Select-Object -First 1
+# In C:/ProgramData/chocolatey/bin liegt nur ein Starter.
+$ffmpeg = (Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
+& $ffmpeg -version | Select-Object -First 1
+$text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($ffmpeg))
+"NVENC verlangt Treiber: " + (([regex]'(?<=\x00)(610\.00|570\.0|551\.76|531\.61|522\.25|\(unknown\))(?=\x00)').Matches($text).Value -join ', ')
 $perMs = [Game]::Calibrate()
 "Rechenschritte je ms: $perMs"
 $encode = '-c:v libx264 -preset superfast -tune zerolatency -threads 4 -b:v 12000k -maxrate 12000k -bufsize 12000k -g 120 -bf 0'
-    foreach ($priority in 'ohne', 'AboveNormal', 'Normal', 'BelowNormal') {
+    foreach ($priority in 'ohne', 'AboveNormal', 'Normal', 'BelowNormal', 'ohne') {
       $p = $null
       if ($priority -ne 'ohne') {
-        $p = Start-Process ffmpeg -PassThru -NoNewWindow -RedirectStandardError err.txt -ArgumentList "-hide_banner -nostdin -loglevel error -stats_period 1 -progress p.txt -re -f lavfi -i testsrc2=s=1920x1080:r=60,format=yuv420p,loop=loop=-1:size=60 $encode -f null -"
+        $p = Start-Process $ffmpeg -PassThru -NoNewWindow -RedirectStandardError err.txt -ArgumentList "-hide_banner -nostdin -loglevel error -stats_period 1 -progress p.txt -re -f lavfi -i testsrc2=s=1920x1080:r=60,format=yuv420p,loop=loop=-1:size=60 $encode -f null -"
         $p.PriorityClass = $priority
         Start-Sleep 3
       }
@@ -44,5 +48,6 @@ $encode = '-c:v libx264 -preset superfast -tune zerolatency -threads 4 -b:v 1200
         $p.Kill(); $p.WaitForExit()
       }
       "Spiel mit $threads Threads | {0,-12} | $result | $extra" -f $priority
+      if (Get-Process ffmpeg -ErrorAction Ignore) { throw 'ffmpeg läuft noch' }
       Start-Sleep 1
     }
