@@ -84,6 +84,8 @@ export default {
   "Ist das Limit erreicht, löscht clipper endgültig, erst Auto-Clips, dann die ältesten. Favoriten bleiben und zählen nicht mit.": "When the limit is reached, clipper permanently deletes auto clips first, then the oldest. Favorites stay and don't count.",
   "0 heißt kein Limit. Mit Limit löscht clipper endgültig, erst Auto-Clips, dann die ältesten. Favoriten bleiben.": "0 means no limit. With a limit, clipper permanently deletes auto clips first, then the oldest. Favorites stay.",
   "Programm": "App", "Sprache": "Language", "Mit Windows starten": "Start with Windows", "Startet unsichtbar im Infobereich.": "Starts hidden in the notification area.",
+  "Fenster beim Spielstart schließen": "Close the window when a game starts",
+  "Spart beim Spielen Arbeitsspeicher. Tasten und Auto-Clips laufen weiter. Bearbeitest du gerade einen Clip, bleibt es offen.": "Saves memory while you play. Hotkeys and auto clips keep working. It stays open while you're editing a clip.",
   "Automatisch nach Updates suchen": "Check for updates automatically", "Nach Updates suchen": "Check for updates", "Protokoll öffnen": "Open log",
   "Du hast die neueste Version.": "You have the latest version.", "Version {} installieren": "Install version {}",
   "Update wird geladen, clipper startet gleich neu.": "Downloading the update, clipper will restart shortly.",

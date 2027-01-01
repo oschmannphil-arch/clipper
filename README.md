@@ -22,7 +22,8 @@ Der Installer ist nicht signiert. Zeigt Windows „Der Computer wurde durch Wind
 
 Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Schließt oder
 minimierst du das Fenster, läuft clipper ohne Oberfläche weiter und braucht weniger Arbeitsspeicher. Öffnen
-und beenden kannst du es dann über das Symbol im Infobereich.
+und beenden kannst du es dann über das Symbol im Infobereich. Startet ein Spiel, schließt sich das Fenster von selbst.
+Das lässt sich unter „Programm“ ausschalten.
 
 ## Gut zu wissen
 

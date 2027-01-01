@@ -150,6 +150,8 @@ pub struct Settings {
     /// 0 = kein Limit.
     pub limit_gb: u32,
     pub autostart: bool,
+    /// Startet ein Spiel, geht das Fenster zu.
+    pub close_in_game: bool,
     pub auto_update: bool,
     /// Der Vorschlag für passende Werte wurde schon beantwortet.
     pub tuned: bool,
@@ -182,6 +184,7 @@ impl Default for Settings {
             dir: std::env::home_dir().unwrap_or_default().join("Videos").join("Clips"),
             limit_gb: 0,
             autostart: false,
+            close_in_game: true,
             auto_update: true,
             tuned: false,
             language: Language::En,

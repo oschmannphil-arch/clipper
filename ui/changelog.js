@@ -1,5 +1,10 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.3.4", changes: [
+    "Startet ein Spiel, schließt sich das Fenster von selbst und gibt seinen Arbeitsspeicher frei. Tasten und Auto-Clips laufen weiter. Abschalten kannst du das unter „Programm“.",
+  ], en: [
+    "When a game starts, the window closes by itself and frees its memory. Hotkeys and auto clips keep working. You can turn this off under “App”.",
+  ] },
   { version: "1.3.3", changes: [
     "Die Übersicht braucht viel weniger RAM: Sie zeigt kleine Bilder und lädt ein Video erst, wenn du mit der Maus darauf gehst oder es öffnest.",
     "Schlagwörter gehen nicht mehr verloren, wenn du direkt danach auf den Stern klickst.",

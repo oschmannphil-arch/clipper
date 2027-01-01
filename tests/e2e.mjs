@@ -47,6 +47,7 @@ function pressAnd(after, ...keys) {
 const running = (name) => Number(ps(`@(Get-Process ${name} -ErrorAction Ignore).Count`));
 // Nur die WebView-Prozesse von clipper, andere Programme benutzen denselben Namen.
 const browsers = () => Number(ps("@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object CommandLine -Match 'dev.clipper.desktop').Count"));
+const windows = () => Number(ps("@(Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').Count"));
 const memory = (label) => console.log(`       ${label}: ${ps("Get-Process clipper, ffmpeg, msedgewebview2 -ErrorAction Ignore | Group-Object Name | ForEach-Object { $_.Name + ' ' + [int](($_.Group | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB) + ' MB privat, ' + [int](($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB) + ' MB gesamt' }; exit 0").replaceAll("\r\n", "; ")}`);
 const kill = (name) => spawnSync("taskkill", ["/F", "/IM", `${name}.exe`]);
 
@@ -261,7 +262,7 @@ try {
   // ---------- Spiel erkennen ----------
   const ffplay = ps("(Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName");
   /** Startet ein Programm, das für clipper aussieht wie das Spiel `name` aus Steam. */
-  const play = async (name, input = ["-f", "lavfi", "-i", "testsrc2=s=800x450:r=30"]) => {
+  const open = async (name, input = ["-f", "lavfi", "-i", "testsrc2=s=800x450:r=30"]) => {
     const folder = path.join(steam, "steamapps", "common", name);
     fs.mkdirSync(folder, { recursive: true });
     fs.copyFileSync(ffplay, path.join(folder, "testspiel.exe"));
@@ -269,13 +270,51 @@ try {
       { stdio: ["ignore", "ignore", "pipe"], env: { ...env, SDL_RENDER_DRIVER: "software", SDL_AUDIODRIVER: "dummy" } });
     game.stderr.on("data", (text) => { clock = String(text).trim(); });
     await sleep(3000);
-    ps(`(New-Object -ComObject WScript.Shell).AppActivate('${name} Fenster')`);
+    front(name);
+  };
+  const front = (name) => ps(`(New-Object -ComObject WScript.Shell).AppActivate('${name} Fenster')`);
+  const play = async (name, input) => {
+    await open(name, input);
     await until(`${name} erkannt`, 20, async () => (await state()).game === name);
     await sleep(3000);
     await until(`${name} wird aufgenommen`, 60, async () => (await state()).status.state === "recording" && (await state()).buffered < 8);
   };
+
+  // ---------- Fenster schließt sich beim Spielstart ----------
+  await show();
+  await main.click(".clip .open");
+  await main.click("#player-edit");
+  await main.waitForSelector("#editor:not([hidden])");
   await play("Test Spiel");
-  check("Spiel erkannt", true);
+  await sleep(3000);
+  check("Beim Bearbeiten bleibt das Fenster offen", windows() && (await main.isVisible("#editor")));
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+  await main.click("#editor-back");
+  memory("Arbeitsspeicher vor dem Spielstart");
+  await open("Test Spiel");
+  await until("Browser nach Spielstart beendet", 30, () => !browsers());
+  await browser.close().catch(() => {});
+  await sleep(12000);
+  memory("Arbeitsspeicher im Spiel");
+  file = await created(".mp4", () => press("F8"));
+  info = probe(file);
+  check("Spielstart schließt das Fenster, F8 speichert weiter", path.basename(path.dirname(file)) === "Test Spiel" && info.seconds >= 9 && !info.errors && running("clipper") === 1, info);
+  await start();
+  await until("Fenster mitten im Spiel", 15, windows);
+  await sleep(4000);
+  front("Test Spiel");
+  await sleep(5000);
+  check("Mitten im Spiel geöffnet bleibt es offen", windows() && (await state()).game === "Test Spiel");
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+  await settings();
+  await main.click('.tab:text-is("Programm")');
+  await main.click('input[aria-label="Fenster beim Spielstart schließen"]');
+  await until("Schalter aus", 10, async () => !(await state()).settings.close_in_game);
+
+  await play("Test Spiel");
+  check("Spiel erkannt, mit ausgeschaltetem Schalter bleibt das Fenster offen", windows());
   await buffered(10);
   file = await created(".mp4", () => press("F8"));
   info = probe(file);
@@ -559,7 +598,6 @@ try {
   await sleep(2500);
   check("Kein ffmpeg bleibt übrig", running("ffmpeg") === 0);
   launch("--tray");
-  const windows = () => Number(ps("@(Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').Count"));
   await until("gerettete Aufnahme", 40, () => files().length === before + 1);
   check("Aufnahme nach Absturz gerettet", !probe(files()[0]).errors, probe(files()[0]));
   check("Startet unsichtbar und ohne Browser im Infobereich", !windows() && !browsers());

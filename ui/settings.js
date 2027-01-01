@@ -326,6 +326,8 @@ function draw() {
         if (view.settings.language === language) location.reload();
       }),
       toggle(t("Mit Windows starten"), s.autostart, (autostart) => change({ autostart }), t("Startet unsichtbar im Infobereich.")),
+      toggle(t("Fenster beim Spielstart schließen"), s.close_in_game, (close_in_game) => change({ close_in_game }),
+        t("Spart beim Spielen Arbeitsspeicher. Tasten und Auto-Clips laufen weiter. Bearbeitest du gerade einen Clip, bleibt es offen.")),
       toggle(t("Automatisch nach Updates suchen"), s.auto_update, (auto_update) => change({ auto_update })),
       row(`Version ${view.version}`, el("div", { className: "pair" },
         el("button", { className: "quiet", onclick: () => attempt("open_log") }, t("Protokoll öffnen")),

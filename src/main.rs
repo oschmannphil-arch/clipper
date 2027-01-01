@@ -741,10 +741,21 @@ fn tray_menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(handle, &[&open, &clip, &record, &pause, &exit])
 }
 
-fn watch_tray(handle: &AppHandle) {
+/// Hält das Tray-Menü aktuell und schließt das Fenster, wenn ein Spiel startet.
+fn watch_state(handle: &AppHandle) {
     let app = handle.state::<App>();
-    let mut before = None;
+    let (mut before, mut game) = (None, None);
     loop {
+        let playing = app.recorder.game();
+        if game != playing {
+            game = playing;
+            // Auch ein fest gewähltes Fenster gilt als Spiel, clipper ginge sonst gleich nach dem Öffnen wieder zu.
+            if app.recorder.playing() && app.settings().close_in_game && !app.editing.load(Ordering::Relaxed)
+                && let Some(window) = handle.get_webview_window("main")
+            {
+                let _ = window.destroy();
+            }
+        }
         let recording = matches!(*app.recorder.status.lock().unwrap(), Status::Recording { .. });
         let now = Some((recording, app.recorder.taping_seconds().is_some()));
         if before != now {
@@ -888,7 +899,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         *h.state::<App>().hardware.lock().unwrap() = Some(hardware);
     });
     let h = handle.clone();
-    std::thread::spawn(move || watch_tray(&h));
+    std::thread::spawn(move || watch_state(&h));
     std::thread::spawn(move || watch_updates(&handle));
     Ok(())
 }
