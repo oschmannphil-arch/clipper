@@ -1,18 +1,12 @@
-name: RAM im Fenster
+name: FPS neben der Aufnahme
 on: push
 permissions: {}
 jobs:
-  messung:
+  messen:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: npm install --no-save --no-package-lock playwright-core@1.66.1
-      - run: |
-          foreach ($v in (Get-Content versionen.txt)) {
-            Invoke-WebRequest "https://github.com/oschmannphil-arch/clipper/releases/download/v$v/clipper_${v}_x64-setup.exe" -OutFile "$v.exe"
-            Start-Process "./$v.exe" /S -Wait
-            node messen.mjs $v
-            Get-Process clipper, ffmpeg -ErrorAction Ignore | Stop-Process -Force
-            Start-Sleep 4
-          }
+      - run: choco install ffmpeg --no-progress -y | Select-Object -Last 1
+      - shell: pwsh
+        run: ./fps.ps1
