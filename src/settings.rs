@@ -285,7 +285,7 @@ impl Settings {
         let text = std::fs::read_to_string(file).unwrap_or_default();
         let mut settings = serde_json::from_str::<Settings>(&text).unwrap_or_default().checked();
         // Diese Tasten kamen erst später dazu und dürfen keine schon vergebene stören.
-        let twice = |s: &Settings, key: &str| s.hotkeys().iter().filter(|k| **k == key).count() > 1;
+        let twice = |s: &Settings, key: &str| s.hotkeys().iter().filter(|k| k.eq_ignore_ascii_case(key)).count() > 1;
         if twice(&settings, &settings.mark_key) {
             settings.mark_key.clear();
         }

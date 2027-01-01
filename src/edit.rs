@@ -117,6 +117,9 @@ pub struct Info {
     pub fps: f64,
     pub audio_tracks: usize,
     pub hevc: bool,
+    /// Handyvideo, das ffmpeg beim Lesen dreht. Breite und Höhe sind dann vertauscht.
+    #[serde(skip)]
+    pub turned: bool,
 }
 
 /// Fragt ffmpeg nach den Eckdaten einer Datei. So braucht der Installer kein ffprobe.
@@ -156,6 +159,8 @@ fn parse_info(text: &str) -> Info {
             }
             let fps = line.split(", ").find_map(|p| p.strip_suffix(" fps")?.parse().ok());
             info.fps = fps.unwrap_or(30.0);
+        } else if line.contains(": rotation of ") {
+            info.turned = true;
         }
     }
     info
@@ -212,6 +217,8 @@ fn graph(project: &Project, infos: &[Info], (w, h): (u32, u32), fps: f64) -> Str
             Some((factor, x, y)) => format!(
                 "{shape},fps={fps:.3},zoompan=z='{factor}':x='(iw-iw/zoom)*{x}':y='(ih-ih/zoom)*{y}':d=1:s={w}x{h}:fps={fps:.3}"
             ),
+            // `pad` und `scale` behalten eigene Bilder, auch wenn sie nichts ändern. Bei 30 Clips in 1440p sind das 700 MB.
+            None if (info.width, info.height) == (w, h) && !info.turned => format!("fps={fps:.3}"),
             None => format!("{shape},scale={w}:{h},fps={fps:.3}"),
         };
         // Ganze Bilder, gezählt ab Anfang des Videos, sonst wird jeder Abschnitt etwas zu lang.
@@ -376,6 +383,11 @@ pub fn render(
             }
             cmd.args(["-/filter_complex", "graph.txt", "-map", "[vout]", "-map", "[aout]"]);
             cmd.args(["-t", &format!("{seconds:.6}"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
+            if paths.len() > 3 {
+                // Auch x264 hält je Thread Bilder. Mehr als acht bringen nichts, gelesen wird immer nur ein Clip zurzeit.
+                let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+                cmd.args(["-threads", &(cores * 3 / 2).min(8).to_string()]);
+            }
             Ok::<_, String>(cmd)
         };
         let finish = |cmd: &mut std::process::Command| {
@@ -430,9 +442,10 @@ mod tests {
   Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, progressive), 1920x1080 [SAR 1:1 DAR 16:9], 4870 kb/s, 59.94 fps, 60 tbr, 90k tbn (default)
   Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s (default)
   Stream #0:2[0x3](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s";
-        let want = Info { seconds: 62.5, width: 1920, height: 1080, fps: 59.94, audio_tracks: 2, hevc: false };
+        let want = Info { seconds: 62.5, width: 1920, height: 1080, fps: 59.94, audio_tracks: 2, hevc: false, turned: false };
         assert_eq!(parse_info(text), want);
         assert!(parse_info(&text.replace("h264", "hevc")).hevc);
+        assert!(parse_info(&(text.to_string() + "\n      displaymatrix: rotation of -90.00 degrees")).turned);
         assert_eq!(parse_info("kaputt").width, 0);
     }
 

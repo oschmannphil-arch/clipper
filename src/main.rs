@@ -460,10 +460,12 @@ fn toggle_tape(handle: &AppHandle) {
 
 /// Merkt sich die Stelle in der laufenden Aufnahme, damit sie im Editor leicht zu finden ist.
 fn mark(handle: &AppHandle) {
-    match handle.state::<App>().recorder.mark() {
-        Some(n) => announce(handle, &say!("Marker {n} gesetzt", "Marker {n} set")),
-        None => announce(handle, t("Marker gehen nur, während eine Aufnahme läuft", "Markers only work while a recording is running")),
-    }
+    let (handle, pressed) = (handle.clone(), Instant::now());
+    // Eigener Thread: Hängt die Festplatte, wartet `mark` auf die Aufnahme, und die Tasten stünden so lange still.
+    std::thread::spawn(move || match handle.state::<App>().recorder.mark(pressed) {
+        Some(n) => announce(&handle, &say!("Marker {n} gesetzt", "Marker {n} set")),
+        None => announce(&handle, t("Marker gehen nur, während eine Aufnahme läuft", "Markers only work while a recording is running")),
+    });
 }
 
 fn store_tape(handle: &AppHandle, tape: FinishedTape) {

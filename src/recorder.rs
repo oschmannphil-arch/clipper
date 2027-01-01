@@ -156,10 +156,10 @@ impl Recorder {
 
     /// Merkt sich die jetzige Stelle der laufenden Aufnahme und liefert, die wievielte es ist.
     // shortcut: nach einem Absturz sind die Marker weg, dann müssten sie neben der Rohdatei liegen.
-    pub fn mark(&self) -> Option<usize> {
+    pub fn mark(&self, pressed: Instant) -> Option<usize> {
         let mut slot = self.tape.lock().unwrap();
         let tape = slot.as_mut()?;
-        tape.marks.push(tape.started.elapsed().as_secs_f64());
+        tape.marks.push(pressed.saturating_duration_since(tape.started).as_secs_f64());
         Some(tape.marks.len())
     }
 
@@ -350,13 +350,16 @@ impl Recorder {
                 tape.pending.extend(packet);
                 result
             }
-            None if keyframe => File::create(&tape.path).and_then(|file| {
+            None if keyframe => {
+                // Vor dem Anlegen: Wacht die Festplatte dafür erst auf, lägen sonst alle Marker zu früh.
                 tape.started = Instant::now();
                 tape.marks.fill(0.0);
-                let file = tape.file.insert(BufWriter::new(file));
-                tape.pending = packet.to_vec();
-                file.write_all(header)
-            }),
+                File::create(&tape.path).and_then(|file| {
+                    let file = tape.file.insert(BufWriter::new(file));
+                    tape.pending = packet.to_vec();
+                    file.write_all(header)
+                })
+            }
             None => Ok(()),
         };
         if let Err(e) = result {
@@ -391,5 +394,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(longest < Duration::from_millis(200), "{longest:?}");
+    }
+
+    #[test]
+    fn marks_count_from_the_first_picture() {
+        let recorder = Recorder::new(Settings::default(), std::sync::mpsc::channel().0, |_| {});
+        assert_eq!(recorder.mark(Instant::now()), None);
+        let path = std::env::temp_dir().join(format!("clipper-marker-{}", std::process::id()));
+        let (file, pending, marks) = (None, Vec::new(), Vec::new());
+        *recorder.tape.lock().unwrap() = Some(Tape { path: path.clone(), file, pending, started: Instant::now(), game: recorder.game(), marks });
+        let later = |seconds| Instant::now() + Duration::from_secs(seconds);
+        assert_eq!(recorder.mark(later(9)), Some(1)); // Die Datei beginnt erst mit dem nächsten ganzen Bild
+        recorder.write_tape(&[0; PACKET], true, b"");
+        assert_eq!(recorder.mark(later(3)), Some(2));
+        let marks = recorder.stop_tape().unwrap().marks;
+        assert!(marks[0] == 0.0 && (marks[1] - 3.0).abs() < 0.5, "{marks:?}");
+        std::fs::remove_file(path).unwrap();
     }
 }
