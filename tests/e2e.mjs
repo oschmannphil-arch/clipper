@@ -401,11 +401,11 @@ try {
   const ways = () => [...fs.readFileSync(log, "utf8").matchAll(/Nimmt auf: (\w+)/g)].map((m) => m[1]);
   const trouble = [];
   /** Speichert immer wieder, bis `done` zutrifft. Was dabei entsteht, darf am Ende nie stehen und nie etwas Fremdes zeigen. */
-  const keepSaving = async (what, seconds, done) => {
+  const keepSaving = async (what, seconds, done, saveClip = () => press("F8")) => {
     const before = new Set(files());
     for (const end = Date.now() + seconds * 1000; !(await done()); await sleep(2000)) {
       if (Date.now() > end) { trouble.push(`${what} dauert zu lange`); break; }
-      press("F8");
+      await saveClip();
     }
     await sleep(6000);
     for (const clip of files().filter((f) => !before.has(f))) {
@@ -458,7 +458,8 @@ try {
   await choose("game");
   for (const size of ["voll", "teil"]) {
     const taping = size === "voll";
-    if (taping) { press("Alt", "F9"); await sleep(5000); }
+    if (taping) press("Alt", "F9");
+    await sleep(5000); // Das Nachmessen davor braucht alle Kerne, die Bilder aus dieser Zeit zählen nicht.
     const other = spawn(discord, ["fremd", size, "aktiv", "60"], { stdio: "ignore" });
     const waits = await until("Pause", 10, async () => { const s = await state(); return s.status.state === "waiting" && s.game === "Altes Fenster"; }).catch(() => false);
     const shots = files(".png").length;
@@ -497,10 +498,13 @@ try {
   await at(42);
   // Ein Klick wie von einem ungeduldigen Spieler, darauf legt Windows „Keine Rückmeldung“ darüber.
   for (const second of [43, 46]) { await at(second); pressAnd("[void][Win.K]::SetCursorPos(500, 400); [Win.K]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [Win.K]::mouse_event(4,0,0,0,[UIntPtr]::Zero)"); }
-  await keepSaving("Spiel antwortet nicht", 50, () => ways().at(-1) === "Screen");
+  // Das Fenster „Keine Rückmeldung“ gehört dem dwm. Solange es vorne ist, kamen nachgemachte Tasten nie an, auch nicht bei der alten Fassung.
+  const byClick = () => main.evaluate(() => window.__TAURI__.core.invoke("save_clip", { seconds: 30, sound: "all" }));
+  await keepSaving("Spiel antwortet nicht", 50, () => ways().at(-1) === "Screen", byClick);
   check("Antwortet das Spiel nicht, nimmt clipper den Bildschirm", ways().at(-1) === "Screen", ways());
   await buffered(5);
-  seen = view(await created(".mp4", () => press("F8")));
+  await sleep(5000);
+  seen = view(await created(".mp4", byClick));
   check("Auch dann ist das Spiel im Clip", good(seen, "r"), seen);
   check("Kein Clip mit falschem oder stehendem Bild", trouble.length === 0, trouble);
   console.log(fs.readFileSync(log, "utf8").split("\n").filter((line) => /Nimmt auf|ab jetzt|Das Bild|Nichts gesp|Ghost|keine Bilder|unterbrochen|Spiel: /.test(line)).join("\n"));
