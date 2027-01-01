@@ -4,9 +4,15 @@ permissions: {}
 jobs:
   messen:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: [2, 4]
+        round: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - run: choco install ffmpeg --no-progress -y | Select-Object -Last 1
       - shell: pwsh
-        run: ./fps.ps1
+        run: ./fps.ps1 ${{ matrix.threads }}
+        timeout-minutes: 3

@@ -1,12 +1,14 @@
 # Ein nachgestelltes Spiel (Hauptthread und Helfer, so schnell es geht) neben der CPU-Aufnahme von clipper.
+param([int]$threads)
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Linq; using System.Threading;
 public static class Game {
+  static volatile bool stop;
   static double Work(int n) { double x = 1.0001; for (int i = 0; i < n; i++) x = Math.Sqrt(x * 1.7 + i); return x; }
   public static int Calibrate() { Work(5000000); var w = Stopwatch.StartNew(); Work(20000000); return (int)(20000000 / w.Elapsed.TotalMilliseconds); }
   // Jeder Thread rechnet je Bild rund 4 ms, danach warten alle aufeinander.
   public static string Run(int threads, int perMs, double seconds) {
-    var times = new List<double>(); bool stop = false; var clock = Stopwatch.StartNew(); double last = 0;
+    stop = false; var times = new List<double>();  var clock = Stopwatch.StartNew(); double last = 0;
     var barrier = new Barrier(threads, b => { double now = clock.Elapsed.TotalMilliseconds; times.Add(now - last); last = now; if (now > seconds * 1000) stop = true; });
     var list = Enumerable.Range(0, threads).Select(i => new Thread(() => { while (!stop) { Work(perMs * 4); barrier.SignalAndWait(); } })).ToList();
     list.ForEach(t => t.Start()); list.ForEach(t => t.Join());
@@ -20,9 +22,8 @@ $cores = [Environment]::ProcessorCount
 "Kerne: $cores, $((Get-CimInstance Win32_Processor).Name)"
 ffmpeg -version | Select-Object -First 1
 $perMs = [Game]::Calibrate()
+"Rechenschritte je ms: $perMs"
 $encode = '-c:v libx264 -preset superfast -tune zerolatency -threads 4 -b:v 12000k -maxrate 12000k -bufsize 12000k -g 120 -bf 0'
-foreach ($threads in 2, $cores) {
-  foreach ($round in 1, 2) {
     foreach ($priority in 'ohne', 'AboveNormal', 'Normal', 'BelowNormal') {
       $p = $null
       if ($priority -ne 'ohne') {
@@ -31,9 +32,9 @@ foreach ($threads in 2, $cores) {
         Start-Sleep 3
       }
       $f0 = if ($p) { [int]((Get-Content p.txt | Select-String '^frame=' | Select-Object -Last 1) -replace '\D') }
-      $c0 = if ($p) { $p.TotalProcessorTime.TotalSeconds }
+      $c0 = if ($p) { $p.Refresh(); $p.TotalProcessorTime.TotalSeconds }
       $watch = [Diagnostics.Stopwatch]::StartNew()
-      $result = [Game]::Run($threads, $perMs, 10)
+      $result = [Game]::Run($threads, $perMs, 8)
       $s = $watch.Elapsed.TotalSeconds
       $extra = ''
       if ($p) {
@@ -45,5 +46,3 @@ foreach ($threads in 2, $cores) {
       "Spiel mit $threads Threads | {0,-12} | $result | $extra" -f $priority
       Start-Sleep 1
     }
-  }
-}
