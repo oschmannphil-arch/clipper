@@ -18,17 +18,21 @@ const LIBRARIES: [&str; 13] = [
 ];
 
 /// Teile von Dateinamen, die in Spielordnern liegen, aber keine Spiele sind.
-const HELPERS: [&str; 10] = [
-    "launcher", "crash", "setup", "install", "anticheat", "riotclient", "easyanti", "updater", "webhelper", "redist",
+const HELPERS: [&str; 12] = [
+    "launcher", "crashhandler", "crashreport", "crashpad", "setup", "install", "anticheat", "riotclient", "easyanti", "updater",
+    "webhelper", "redist",
 ];
 
 /// Programme, die oft im Vollbild laufen, aber keine Spiele sind.
-const NOT_GAMES: [&str; 34] = [
+const NOT_GAMES: [&str; 43] = [
     "explorer.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "vivaldi.exe", "discord.exe",
     "vlc.exe", "mpc-hc64.exe", "mpv.exe", "potplayermini64.exe", "wmplayer.exe", "microsoft.media.player.exe",
     "powerpnt.exe", "winword.exe", "excel.exe", "obs64.exe", "spotify.exe", "steam.exe", "steamwebhelper.exe",
     "teams.exe", "ms-teams.exe", "zoom.exe", "code.exe", "devenv.exe", "photos.exe", "applicationframehost.exe",
     "searchhost.exe", "lockapp.exe", "windowsterminal.exe", "clipper.exe", "taskmgr.exe", "netflix.exe",
+    "discordptb.exe", "discordcanary.exe", "vesktop.exe", "librewolf.exe", "zen.exe", "dwm.exe",
+    // Liegen in der Steam-Bibliothek, sind aber Werkzeuge.
+    "wallpaper32.exe", "wallpaper64.exe", "soundpad.exe",
 ];
 
 pub fn file_name(exe: &str) -> &str {
@@ -97,6 +101,9 @@ mod tests {
         assert_eq!(d(r"C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe", "", false), name("Wow"));
         assert_eq!(d(r"C:\Program Files\Google\Chrome\chrome.exe", "", true), None);
         assert_eq!(d(r"C:\Tools\meinspiel.exe", "", false), name("meinspiel"));
+        assert_eq!(d(r"D:\steamapps\common\Crash Bandicoot\CrashBandicootNSaneTrilogy.exe", "", false), name("Crash Bandicoot"));
+        assert_eq!(d(r"D:\steamapps\common\Spiel\UnityCrashHandler64.exe", "", false), None);
+        assert_eq!(d(r"D:\steamapps\common\wallpaper_engine\wallpaper64.exe", "", true), None);
         assert_eq!(d("", "", true), name(""));
     }
 }

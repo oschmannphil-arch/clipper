@@ -330,7 +330,7 @@ try {
   // muss clipper den Grund nennen und beheben.
   const full = path.join(steam, "steamapps", "common", "Vollbild", "vollbild.exe");
   fs.mkdirSync(path.dirname(full), { recursive: true });
-  execFileSync("gcc", ["tests/vollbild.c", "-o", full, "-ld3d11", "-ldxguid", "-luuid"]);
+  execFileSync("gcc", ["tests/bild/vollbild.c", "-o", full, "-ld3d11", "-ldxguid", "-luuid"]);
   const layers = "HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
   ps(`[void](New-Item '${layers}' -Force); Set-ItemProperty '${layers}' '${full}' '~ DISABLEDXMAXIMIZEDWINDOWEDMODE HIGHDPIAWARE'`);
   const launchFull = async (...args) => {
@@ -339,7 +339,7 @@ try {
     front("Vollbild");
   };
   const blocked = async () => (await state()).blocked?.message ?? "";
-  const nothingSaved = async () => { const before = files().length; press("F8"); await sleep(5000); return files().length === before; };
+  const nothingSaved = async () => { const before = files().length; press("F8"); await sleep(8000); return files().length === before; };
   /** Mittlere Farbe der letzten Bilder. Das Spiel ist rot, ein anderes Fenster oder Schwarz nicht. */
   const red = (file) => {
     const [r, g, b] = spawnSync("ffmpeg", ["-v", "error", "-sseof", "-0.5", "-i", file, "-vf", "scale=1:1:flags=area", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout;
@@ -362,18 +362,116 @@ try {
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
 
-  // ---------- Schwarzes Bild ----------
-  // Ohne Grafikkarte bleibt ein Spielfenster hier schwarz. Der Bildschirm dagegen zeigt es.
-  await launchFull("randlos");
-  await until("Spiel vom Bildschirm", 60, async () => /Vollbild: Das Fenster zeigt nicht/.test(fs.readFileSync(log, "utf8")) && (await state()).status.state === "recording" && (await state()).buffered >= 4).catch(() => {});
-  file = await created(".mp4", () => press("F8"));
-  check("Schwarzes Fenster: clipper nimmt von selbst den Bildschirm", red(file) === true, red(file));
-  ps("[void](New-Object -ComObject WScript.Shell).AppActivate('clipper')");
-  check("Liegt etwas davor, nimmt clipper es nicht auf", await until("Pause", 15, async () => (await state()).status.state === "waiting").catch(() => false), (await state()).status);
+  // ---------- Falsches Bild ----------
+  // Mit einer Hilfs-DLL nimmt ffmpeg auch ohne Grafikkarte einzelne Fenster auf, wie auf einem richtigen PC.
+  const bin = path.dirname(app);
+  const quit = async () => { await browser.close().catch(() => {}); kill("clipper"); await until("clipper und ffmpeg beendet", 20, () => !running("clipper") && !running("ffmpeg") && !running("echt")); };
+  await quit();
+  fs.mkdirSync(path.join(bin, "bild"), { recursive: true });
+  fs.renameSync(path.join(bin, "ffmpeg.exe"), path.join(bin, "bild", "echt.exe"));
+  execFileSync("gcc", ["-O1", "-municode", "-o", path.join(bin, "ffmpeg.exe"), "tests/bild/huelle.c"]);
+  execFileSync("gcc", ["-O1", "-shared", "-o", path.join(bin, "bild", "d3d11.dll"), "tests/bild/d3d11.c", "-ldxguid"]);
+  execFileSync("gcc", ["-O1", "-o", "spiel.exe", "tests/bild/spiel.c", "-ld3d11", "-ld3d12", "-ldxgi", "-lgdi32"]);
+  await start();
+  /** Startet das Testspiel: blau ist das Menü, ab Sekunde `from` rot das Spiel. */
+  const stage = async (name, api, event, from, to) => {
+    const exe = path.join(steam, "steamapps", "common", name, "testspiel.exe");
+    fs.mkdirSync(path.dirname(exe), { recursive: true });
+    fs.copyFileSync("spiel.exe", exe);
+    const began = Date.now();
+    game = spawn(exe, [api, "randlos", event, `${name} Fenster`], { stdio: "ignore", env: { ...env, AB: String(from), BIS: String(to) } });
+    await sleep(2000);
+    front(name);
+    await until(`${name} wird aufgenommen`, 40, async () => { const s = await state(); return s.game === name && s.status.state === "recording" && s.buffered >= 3 && s.buffered < 40; });
+    return (second) => sleep(Math.max(0, began + second * 1000 - Date.now()));
+  };
+  /** Farbe der Bildmitte alle 0,2 s (b = Menü, r = Spiel, g = fremdes Fenster, s = schwarz) und wie viele der letzten vier Sekunden neue Bilder sind. */
+  const view = (file) => {
+    const raw = (...args) => spawnSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v", "-vf", args[0], "-f", "rawvideo", "-pix_fmt", args[1], "-"], { maxBuffer: 1e9 }).stdout;
+    const rgb = raw("fps=5,scale=9:9:flags=area,crop=1:1:4:4", "rgb24");
+    const name = (r, g, b) => Math.max(r, g, b) < 25 ? "s" : g > 80 && g > 2 * r && g > 2 * b ? "g" : r > 2 * b ? "r" : b > 2 * r ? "b" : "?";
+    const colors = Array.from({ length: rgb.length / 3 }, (_, i) => name(...rgb.subarray(3 * i, 3 * i + 3))).join("");
+    const gray = [...raw("fps=10,scale=1:1:flags=area", "gray")].slice(-40);
+    return { colors, fresh: gray.filter((v, i) => i && Math.abs(v - gray[i - 1]) > 2).length };
+  };
+  const ways = () => [...fs.readFileSync(log, "utf8").matchAll(/Nimmt auf: (\w+)/g)].map((m) => m[1]);
+  const trouble = [];
+  /** Speichert immer wieder, bis `done` zutrifft. Was dabei entsteht, darf am Ende nie stehen und nie etwas Fremdes zeigen. */
+  const keepSaving = async (what, seconds, done) => {
+    const before = new Set(files());
+    for (const end = Date.now() + seconds * 1000; !(await done()); await sleep(2000)) {
+      if (Date.now() > end) { trouble.push(`${what} dauert zu lange`); break; }
+      press("F8");
+    }
+    await sleep(6000);
+    for (const clip of files().filter((f) => !before.has(f))) {
+      const seen = view(clip);
+      console.log(`       ${what}: ${JSON.stringify(seen)}`);
+      if (/[gs]/.test(seen.colors) || (seen.colors.length > 15 && seen.fresh < 10)) trouble.push({ what, ...seen });
+    }
+  };
+  const good = (seen, color) => seen.colors.endsWith(color.repeat(10)) && !/[gs]/.test(seen.colors) && seen.fresh > 15;
+
+  // Das Spiel öffnet ein neues Fenster und lässt das alte stehen: Die Aufnahme des alten zeigt für immer das Menü.
+  let at = await stage("Altes Fenster", "flip", "neufenster-oben", 50, 170);
+  check("Ein normales Spiel nimmt clipper aus seinem Fenster auf", ways().at(-1) === "Window", ways());
+  await buffered(8);
+  let seen = view(await created(".mp4", () => press("F8")));
+  check("Das Menü ist im Clip", good(seen, "b"), seen);
+  press("Alt", "F9");
+  await until("Aufnahme an", 10, async () => (await state()).taping != null);
+  await at(50);
+  const tapes = async () => (await main.evaluate(() => window.__TAURI__.core.invoke("list_clips"))).filter((c) => c.kind === "recording").length;
+  const had = await tapes();
+  await keepSaving("Altes Fenster hängt", 45, () => ways().at(-1) === "Screen");
+  check("Hängt das Fenster, nimmt clipper von selbst den Bildschirm", ways().at(-1) === "Screen", ways());
+  check("Die laufende Aufnahme endet und bleibt erhalten", (await state()).taping == null && (await tapes()) === had + 1, [had, await tapes()]);
+  await buffered(5);
+  seen = view(await created(".mp4", () => press("F8")));
+  check("Danach ist das Spiel im Clip", good(seen, "r"), seen);
+
+  // Jetzt kommt das Bild vom Bildschirm. Was sich davor schiebt, darf trotzdem nirgends landen.
+  const discord = path.resolve("Discord.exe");
+  fs.copyFileSync("spiel.exe", discord);
+  for (const size of ["voll", "teil"]) {
+    const other = spawn(discord, ["fremd", size, "aktiv", "60"], { stdio: "ignore" });
+    const waits = await until("Pause", 10, async () => (await state()).status.state === "waiting").catch(() => false);
+    const shots = files(".png").length;
+    press("Alt", "F8");
+    await sleep(6000);
+    check(`Discord davor (${size}): clipper wartet, kein Screenshot`, waits && files(".png").length === shots, [(await state()).status, files(".png").length - shots]);
+    other.kill();
+    await sleep(500);
+    front("Altes Fenster");
+    await until("geht weiter", 15, async () => (await state()).status.state === "recording");
+    await buffered(5);
+    seen = view(await created(".mp4", () => press("F8")));
+    check(`Danach ist nur das Spiel im Clip (${size})`, good(seen, "r"), seen);
+  }
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
+
+  // Das Spiel lädt und antwortet Windows nicht. Ab Windows 11 24H2 steht dann die Aufnahme seines Fensters.
+  at = await stage("Haengt", "zwoelf", "haengt", 40, 130);
+  await at(42);
+  await keepSaving("Spiel antwortet nicht", 50, () => ways().at(-1) === "Screen");
+  check("Antwortet das Spiel nicht, nimmt clipper den Bildschirm", ways().at(-1) === "Screen", ways());
+  await buffered(5);
+  seen = view(await created(".mp4", () => press("F8")));
+  check("Auch dann ist das Spiel im Clip", good(seen, "r"), seen);
+  check("Kein Clip mit falschem oder stehendem Bild", trouble.length === 0, trouble);
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+  await quit();
+  fs.rmSync(path.join(bin, "ffmpeg.exe"));
+  fs.renameSync(path.join(bin, "bild", "echt.exe"), path.join(bin, "ffmpeg.exe"));
+  fs.rmSync(path.join(bin, "bild"), { recursive: true });
+  await start();
+  await until("Aufnahme", 60, async () => (await state()).status.state === "recording");
+
+  // ---------- Schwarzes Bild ----------
   await play("Dunkel", ["-f", "lavfi", "-i", "color=black:s=800x450:r=30"]);
-  const dark = await until("Hinweis zum schwarzen Bild", 45, async () => (await blocked()).startsWith("Dunkel bleibt")).catch(() => false);
+  const dark = await until("Hinweis zum schwarzen Bild", 70, async () => (await blocked()).startsWith("Das Bild von Dunkel kommt nicht an")).catch(() => false);
   check("Überall schwarz: Hinweis, und es wird weiter geschaut", dark && (await state()).status.state === "recording", await state());
   check("F8 speichert keinen schwarzen Clip", await nothingSaved());
   game.kill();

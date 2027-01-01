@@ -75,44 +75,51 @@ fn succeeds(mut command: Command, args: &str, cancelled: &dyn Fn() -> bool) -> R
         log(&format!("ffmpeg startet nicht: {e}"));
         DetectError::NoFfmpeg
     })?;
-    Ok(ends_well(&mut child, args, cancelled))
+    let ok = ends_well(&mut child, cancelled);
+    log(&format!("{} {args}", if ok { "geht:      " } else { "geht nicht:" }));
+    Ok(ok)
 }
 
-fn ends_well(child: &mut Child, args: &str, cancelled: &dyn Fn() -> bool) -> bool {
+fn ends_well(child: &mut Child, cancelled: &dyn Fn() -> bool) -> bool {
     let start = Instant::now();
-    let ok = loop {
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
+            Ok(Some(status)) => return status.success(),
             Ok(None) if !cancelled() && start.elapsed() < Duration::from_secs(8) => {
                 std::thread::sleep(Duration::from_millis(20))
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return false;
             }
         }
-    };
-    log(&format!("{} {args}", if ok { "geht:      " } else { "geht nicht:" }));
-    ok
+    }
 }
 
 /// Kleines graues Bild, das für einen Vergleich reicht. `area` mittelt, so bleibt vom Mauszeiger fast nichts.
 pub const THUMB: &str = "scale=64:36:flags=area -f rawvideo -pix_fmt gray pipe:1";
 
-/// Was `target` in diesem Augenblick zeigt, als `THUMB`.
-pub fn glance(target: &Target) -> Option<Vec<u8>> {
-    inputs(target, (target.rect.w, target.rect.h), 30).into_iter().find_map(|input| {
-        let args = format!("{} -frames:v 1 -vf {}{THUMB}", input.args, input.download());
-        let mut command = ffmpeg(&args);
-        background(&mut command);
-        let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
-        // Das Bild passt in die Pipe, ffmpeg wartet also nie darauf, dass es jemand liest.
-        let ok = ends_well(&mut child, &args, &|| false);
-        let mut picture = Vec::new();
-        child.stdout.take()?.read_to_end(&mut picture).ok()?;
-        ok.then_some(picture)
-    })
+/// Was an dieser Stelle des Bildschirms gerade zu sehen ist, als `THUMB` ohne Mauszeiger.
+pub fn glance(rect: Rect) -> Option<Vec<u8>> {
+    let args = format!("{} -frames:v 1 -vf {THUMB}", desktop(rect, 60).replacen("-framerate", "-draw_mouse 0 -analyzeduration 0 -framerate", 1));
+    let mut command = ffmpeg(&args);
+    background(&mut command);
+    let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
+    // Das Bild passt in die Pipe, ffmpeg wartet also nie darauf, dass es jemand liest.
+    let ok = ends_well(&mut child, &|| false);
+    let mut picture = Vec::new();
+    child.stdout.take()?.read_to_end(&mut picture).ok()?;
+    ok.then_some(picture)
+}
+
+/// Der langsame, aber immer verfügbare Weg, einen Teil des Bildschirms aufzunehmen.
+fn desktop(Rect { x, y, w, h }: Rect, fps: u32) -> String {
+    if cfg!(windows) {
+        return format!("-f gdigrab -framerate {fps} -offset_x {x} -offset_y {y} -video_size {w}x{h} -i desktop");
+    }
+    let display = std::env::var("DISPLAY").unwrap_or(":0".into());
+    format!("-f x11grab -framerate {fps} -video_size {w}x{h} -i {display}+{x},{y}")
 }
 
 pub enum DetectError {
@@ -123,7 +130,7 @@ pub enum DetectError {
 /// Eine Aufnahme-Variante: ffmpeg-Argumente für Bildquelle und Encoder.
 #[derive(Clone)]
 pub struct Video {
-    label: String,
+    pub label: String,
     input: String,
     output: String,
     /// Aufnahmen von der Grafikkarte liefern nur neue Bilder. Fehlende aufzufüllen gäbe nach einer
@@ -149,20 +156,11 @@ pub fn output_size(rect: Rect, resolution: u32) -> (u32, u32) {
     ((w & !1).max(2), (h & !1).max(2))
 }
 
-impl Input {
-    /// Filter, der das Bild von der Grafikkarte holt.
-    fn download(&self) -> &'static str {
-        if self.gpu { "hwdownload,format=bgra," } else { "" }
-    }
-}
-
 fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
-    let Rect { x, y, w, h } = target.rect;
-    let scale = size != (w, h);
+    let scale = size != (target.rect.w, target.rect.h);
+    let gdi = Input { label: "gdi", args: desktop(target.rect, fps), gpu: false, scale, steady: true };
     if !cfg!(windows) {
-        let display = std::env::var("DISPLAY").unwrap_or(":0".into());
-        let args = format!("-f x11grab -framerate {fps} -video_size {w}x{h} -i {display}+{x},{y}");
-        return vec![Input { label: "x11", args, gpu: false, scale, steady: true }];
+        return vec![gdi];
     }
     // Verlangt man so viele Bilder, wie der Monitor Hertz hat, liefert Windows oft nur die Hälfte.
     // Deshalb doppelt so viele, `-fps_mode vfr` behält davon höchstens `-r`.
@@ -187,18 +185,12 @@ fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
                 // gfxcapture verkleinert gleich selbst, malt unter Windows 10 aber einen gelben Rahmen.
                 list.insert(usize::from(scale || crate::sources::BORDERLESS_WINDOW_CAPTURE()), dda);
             }
-            let args = format!("-f gdigrab -framerate {fps} -offset_x {x} -offset_y {y} -video_size {w}x{h} -i desktop");
-            list.push(Input { label: "gdi", args, gpu: false, scale, steady: true });
+            list.push(gdi);
             list
         }
-        Grab::Window { handle } => {
-            let args = format!("-f gdigrab -framerate {fps} -i hwnd={handle}");
-            // Mit GDI bleiben viele Spiele schwarz, aber besser als gar keine Aufnahme.
-            vec![
-                gfx(format!("hwnd={handle}")),
-                Input { label: "gdi", args, gpu: false, scale: true, steady: true },
-            ]
-        }
+        // Nie mit GDI: Das zeigt bei fast allen Spielen dauerhaft, was vor ihrem ersten Bild im Fenster war.
+        Grab::Window { handle } => vec![gfx(format!("hwnd={handle}"))],
+        Grab::Area { .. } => vec![gdi],
         Grab::Exclusive => Vec::new(),
     }
 }
@@ -246,7 +238,7 @@ fn variants(input: &Input, chosen: Encoder, (w, h): (u32, u32)) -> Vec<Video> {
         }
     }
     // Umweg über den Arbeitsspeicher.
-    let download = input.download();
+    let download = if input.gpu { "hwdownload,format=bgra," } else { "" };
     let scale = if input.scale { format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:-1:-1,") } else { String::new() };
     for encoder in encoders {
         let format = if encoder == Encoder::Cpu { "yuv420p" } else { "nv12" };

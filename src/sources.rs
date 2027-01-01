@@ -16,6 +16,8 @@ pub struct Rect {
 pub enum Grab {
     Screen { handle: isize, primary: bool },
     Window { handle: isize },
+    /// Der Teil des Bildschirms, an dem ein Fenster gerade liegt.
+    Area { x: i32, y: i32 },
     /// Ein Spiel hat den Bildschirm im exklusiven Vollbild für sich allein und malt an Windows vorbei. Das Bild davon ist
     /// Glückssache: mal das Spiel, mal Schwarz, mal der Desktop dahinter mit allem, was dort offen ist.
     Exclusive,
@@ -62,9 +64,35 @@ impl PartialEq for Target {
     }
 }
 
+/// Antwortet ein Spiel nicht, etwa beim Laden, legt Windows ein eigenes Fenster „Keine Rückmeldung“ darüber. So ein Fenster
+/// trägt hier diese Prozessnummer, die es sonst nicht gibt.
+const GHOST: u32 = 0;
+
 /// Ist das Spiel, das gerade aufgenommen wird, auch im Vordergrund?
 pub fn in_front(target: &Target) -> bool {
-    target.game.is_some() && platform::foreground().is_some_and(|w| target.pid.is_none_or(|pid| pid == w.pid))
+    let is_game = |w: Window| target.pid.is_none_or(|pid| pid == w.pid || w.pid == GHOST && overlap(w.rect, target.rect));
+    target.game.is_some() && platform::foreground().is_some_and(is_game)
+}
+
+/// Vom Bildschirm käme auch mit, was gerade vor dem Spiel liegt. Das geht keinen etwas an.
+pub fn covered(target: &Target) -> bool {
+    let Some(pid) = target.pid.filter(|_| matches!(target.grab, Grab::Screen { .. } | Grab::Area { .. })) else { return false };
+    // Hat das Spiel den Fokus, liegt höchstens ein kleines Fenster oder ein Overlay davor, das auch der Spieler sieht.
+    !in_front(target) && platform::above(pid).iter().any(|w| hides(*w, target.rect))
+}
+
+/// Liegt `window` über mehr als einem Viertel von `rect`?
+fn hides(window: Rect, rect: Rect) -> bool {
+    let shared = |a: i32, a_size: u32, b: i32, b_size: u32| i64::from((a + a_size as i32).min(b + b_size as i32) - a.max(b)).max(0);
+    let area = shared(window.x, window.w, rect.x, rect.w) * shared(window.y, window.h, rect.y, rect.h);
+    area * 4 > i64::from(rect.w) * i64::from(rect.h)
+}
+
+/// Füllt ein Fenster den Bildschirm? Manche Spiele machen es absichtlich einen Punkt größer.
+fn fills(window: Rect, monitor: Rect) -> bool {
+    let near = |a: i64, b: i64| (a - b).abs() <= 4;
+    near(window.x.into(), monitor.x.into()) && near(window.y.into(), monitor.y.into())
+        && near(window.w.into(), monitor.w.into()) && near(window.h.into(), monitor.h.into())
 }
 
 /// Merkt sich das laufende Spiel, auch wenn gerade ein anderes Fenster vorne ist.
@@ -83,32 +111,40 @@ impl Watcher {
                 None => self.game = None,
             }
         }
-        if let Some(front) = platform::foreground() {
-            let fullscreen = platform::monitors().iter().any(|m| m.rect == front.rect);
+        if let Some(front) = platform::foreground().filter(|w| w.pid != GHOST) {
+            let monitors = platform::monitors();
+            let full = |window: &Window| monitors.iter().any(|m| fills(window.rect, m.rect));
+            let other = self.game.as_ref().filter(|(game, _)| game.pid != front.pid);
+            let name = crate::games::detect(&front.exe, &front.title, false, own);
             // Beim Ausschneiden von Screenshots liegt kurz ein Fenster über allem. Das ist kein neues Spiel.
-            let other = fullscreen && self.game.as_ref().is_some_and(|(game, _)| game.pid != front.pid);
-            self.covered = if other { self.covered + 1 } else { 0 };
-            let fullscreen = fullscreen && (!other || self.covered > 8);
-            if let Some(name) = crate::games::detect(&front.exe, &front.title, fullscreen, own) {
+            self.covered = if full(&front) && name.is_none() && other.is_some() { self.covered + 1 } else { 0 };
+            let trusted = full(&front) && (other.is_none() || self.covered > 8);
+            let name = name.or_else(|| crate::games::detect(&front.exe, &front.title, trusted, own));
+            // Der Client von League of Legends liegt im selben Ordner wie das Spiel. Im Match ist er nicht gemeint.
+            let client = !full(&front) && other.is_some_and(|(game, old)| full(game) && name.as_ref() == Some(old));
+            if let Some(name) = name.filter(|_| !client) {
                 self.game = Some((front, name));
             }
         }
     }
 
     /// Ziel für die Einstellung, `None` heißt warten (kein Spiel, Fenster zu oder minimiert).
-    /// `hidden` sind Spiele, bei denen die Aufnahme des Fensters nicht zeigt, was auf dem Bildschirm ist.
-    pub fn resolve(&mut self, source: &Source, own: &[String], hidden: &[String]) -> Option<Target> {
+    /// `hidden` sind Prozesse, bei denen die Aufnahme des Fensters nicht zeigt, was auf dem Bildschirm ist.
+    pub fn resolve(&mut self, source: &Source, own: &[String], hidden: &[u32]) -> Option<Target> {
         self.update_game(own);
-        let mut target = self.choose(source)?;
-        if let Some((window, _)) = &self.game && window.rect == target.rect && platform::exclusive() {
-            (target.grab, target.pid) = (Grab::Exclusive, Some(window.pid));
-        } else if target.game.as_ref().is_some_and(|game| hidden.contains(game))
-            && let Some(screen) = screen_behind(&target)
+        let target = self.choose(source)?;
+        // Den Bildschirm für sich hat immer das Programm im Vordergrund, auch wenn es nicht als Spiel erkannt ist.
+        if platform::exclusive()
+            && let Some(front) = platform::foreground()
+            && overlap(front.rect, target.rect)
         {
-            // Liegt etwas anderes davor, geht das keinen etwas an.
-            return platform::foreground().is_some_and(|w| Some(w.pid) == target.pid || !overlap(w.rect, target.rect)).then_some(screen);
+            let name = || crate::games::file_name(&front.exe).trim_end_matches(".exe").to_string();
+            let game = self.game.as_ref().filter(|(game, _)| game.pid == front.pid).map_or_else(name, |(_, name)| name.clone());
+            return Some(Target { grab: Grab::Exclusive, pid: Some(front.pid), game: Some(game), ..target });
         }
-        Some(target)
+        // Jeder Eintrag steht für einen Weg, auf dem nichts ankam.
+        let missed = hidden.iter().filter(|pid| target.pid == Some(**pid)).count();
+        Some((0..missed).fold(target, |target, _| screen_behind(&target).unwrap_or(target)))
     }
 
     fn choose(&self, source: &Source) -> Option<Target> {
@@ -148,11 +184,22 @@ impl Watcher {
     }
 }
 
-/// Derselbe Ausschnitt als Bildschirm, wenn das Fenster einen ganz füllt.
+/// Dasselbe Spiel, aber vom Bildschirm statt aus seinem Fenster, danach mit GDI statt mit dem schnellen Weg, der ab Windows 11
+/// 24H2 stehen bleiben kann. `None`, wenn das Fenster über den Rand ragt oder es keinen Weg mehr gibt.
 pub fn screen_behind(target: &Target) -> Option<Target> {
-    let Grab::Window { .. } = target.grab else { return None };
-    let monitor = platform::monitors().into_iter().find(|m| m.rect == target.rect)?;
-    Some(Target { grab: Grab::Screen { handle: monitor.handle, primary: monitor.primary }, ..target.clone() })
+    let Rect { x, y, w, h } = target.rect;
+    match target.grab {
+        Grab::Window { .. } => {}
+        Grab::Screen { .. } => return Some(Target { grab: Grab::Area { x, y }, ..target.clone() }),
+        Grab::Area { .. } | Grab::Exclusive => return None,
+    }
+    let inside = |m: Rect| x >= m.x && y >= m.y && x + w as i32 <= m.x + m.w as i32 && y + h as i32 <= m.y + m.h as i32;
+    let monitor = platform::monitors().into_iter().find(|m| fills(target.rect, m.rect) || inside(m.rect))?;
+    Some(if fills(target.rect, monitor.rect) {
+        Target { grab: Grab::Screen { handle: monitor.handle, primary: monitor.primary }, rect: monitor.rect, ..target.clone() }
+    } else {
+        Target { grab: Grab::Area { x, y }, ..target.clone() }
+    })
 }
 
 fn overlap(a: Rect, b: Rect) -> bool {
@@ -166,12 +213,10 @@ fn window_target(window: &Window, game: Option<String>) -> Option<Target> {
     }
     // Windows 10 malt um einzeln aufgenommene Fenster einen gelben Rahmen. Füllt das Spiel den
     // Bildschirm, nehmen wir dort deshalb den Bildschirm.
-    let full = platform::monitors().into_iter().find(|m| m.rect == window.rect);
-    let grab = match full {
-        Some(m) if !platform::BORDERLESS_WINDOW_CAPTURE() => Grab::Screen { handle: m.handle, primary: m.primary },
-        _ => Grab::Window { handle: window.handle },
-    };
-    Some(Target { grab, rect: window.rect, pid: Some(window.pid), game })
+    let target = Target { grab: Grab::Window { handle: window.handle }, rect: window.rect, pid: Some(window.pid), game };
+    let full = || screen_behind(&target).filter(|screen| matches!(screen.grab, Grab::Screen { .. }));
+    let screen = (!platform::BORDERLESS_WINDOW_CAPTURE()).then(full).flatten();
+    Some(screen.unwrap_or(target))
 }
 
 /// So merkt sich Windows den Haken „Vollbildoptimierungen deaktivieren“ in den Eigenschaften eines Programms. Ohne ihn
@@ -204,6 +249,19 @@ mod tests {
         assert!(!overlap(screen, Rect { x: 2560, y: 0, w: 1920, h: 1080 }));
         assert!(!overlap(Rect { x: -1920, y: 100, w: 1920, h: 1080 }, screen));
         assert!(overlap(screen, Rect { x: 2500, y: 1400, w: 800, h: 600 }));
+        // Discord groß davor verdeckt das Spiel, ein kleines Video in der Ecke nicht.
+        assert!(hides(Rect { x: 200, y: 100, w: 1400, h: 900 }, screen));
+        assert!(!hides(Rect { x: 1900, y: 1000, w: 640, h: 360 }, screen));
+        assert!(!hides(Rect { x: 2560, y: 0, w: 1920, h: 1440 }, screen));
+    }
+
+    #[test]
+    fn a_game_one_pixel_larger_still_fills_the_display() {
+        let screen = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        assert!(fills(Rect { x: 0, y: 0, w: 1920, h: 1081 }, screen));
+        assert!(fills(Rect { x: -1, y: -1, w: 1922, h: 1082 }, screen));
+        assert!(!fills(Rect { x: 0, y: 0, w: 1920, h: 1040 }, screen));
+        assert!(!fills(Rect { x: 1920, y: 0, w: 1920, h: 1080 }, screen));
     }
 
     #[test]
@@ -239,12 +297,13 @@ mod platform {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+        EnumWindows, GWL_EXSTYLE, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT,
     };
     use windows_sys::core::{PCWSTR, w};
 
-    use super::{Monitor, Rect, UNOPTIMIZED, Window, inherits, say, untick};
+    use super::{GHOST, Monitor, Rect, UNOPTIMIZED, Window, inherits, say, untick};
 
     fn rect(r: RECT) -> Rect {
         Rect { x: r.left, y: r.top, w: (r.right - r.left).max(0) as u32, h: (r.bottom - r.top).max(0) as u32 }
@@ -401,19 +460,56 @@ mod platform {
                 handle: hwnd as isize,
                 pid,
                 rect: inner,
-                minimized: IsIconic(hwnd) != 0,
+                minimized: IsIconic(hwnd) != 0 || !shown(hwnd),
             }
         }
+    }
+
+    /// Sichtbar und nicht auf einem anderen virtuellen Desktop?
+    fn shown(hwnd: HWND) -> bool {
+        unsafe {
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), 4);
+            IsWindowVisible(hwnd) != 0 && cloaked == 0
+        }
+    }
+
+    fn is_ghost(hwnd: HWND) -> bool {
+        let mut class = [0u16; 16];
+        unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+        text(&class) == "Ghost"
+    }
+
+    /// Fenster über dem obersten von `pid`. Overlays, durch die man hindurchklickt oder die nie den Fokus nehmen, zählen nicht.
+    pub fn above(pid: u32) -> Vec<Rect> {
+        unsafe extern "system" fn add(hwnd: HWND, list: LPARAM) -> i32 {
+            unsafe {
+                let (pid, list) = &mut *(list as *mut (u32, Vec<Rect>));
+                let mut owner = 0;
+                GetWindowThreadProcessId(hwnd, &mut owner);
+                let overlay = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) != 0;
+                if overlay || IsIconic(hwnd) != 0 || !shown(hwnd) || is_ghost(hwnd) {
+                    return 1;
+                }
+                let mut bounds: RECT = zeroed();
+                GetWindowRect(hwnd, &mut bounds);
+                if owner != *pid {
+                    list.push(rect(bounds));
+                }
+                i32::from(owner != *pid)
+            }
+        }
+        let mut found = (pid, Vec::new());
+        unsafe { EnumWindows(Some(add), &raw mut found as LPARAM) };
+        found.1
     }
 
     pub fn windows() -> Vec<Window> {
         unsafe extern "system" fn add(hwnd: HWND, list: LPARAM) -> i32 {
             unsafe {
                 let list = &mut *(list as *mut Vec<Window>);
-                let mut cloaked = 0u32;
-                DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), 4);
                 let tool = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0;
-                if IsWindowVisible(hwnd) != 0 && cloaked == 0 && !tool {
+                if shown(hwnd) && !tool {
                     let window = describe(hwnd);
                     if !window.title.is_empty() && window.pid != std::process::id() && !window.exe.is_empty() {
                         list.push(window);
@@ -429,7 +525,8 @@ mod platform {
 
     pub fn foreground() -> Option<Window> {
         let hwnd = unsafe { GetForegroundWindow() };
-        (!hwnd.is_null()).then(|| describe(hwnd)).filter(|w| w.pid != std::process::id() && !w.exe.is_empty())
+        let window = (!hwnd.is_null()).then(|| describe(hwnd)).filter(|w| w.pid != std::process::id() && !w.exe.is_empty())?;
+        Some(if is_ghost(hwnd) { Window { pid: GHOST, ..window } } else { window })
     }
 
     /// Aktueller Zustand eines bekannten Fensters, `None` wenn es zu ist.
@@ -500,6 +597,10 @@ mod platform {
 
     pub fn refresh(_: &Window) -> Option<Window> {
         None
+    }
+
+    pub fn above(_: u32) -> Vec<Rect> {
+        Vec::new()
     }
 
     pub fn unoptimized(_: u32) -> Vec<String> {
