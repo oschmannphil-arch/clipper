@@ -3,12 +3,18 @@ $ff = (Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffmpe
 function rec($name, $src, $sec) {
   Start-Process $ff "-v error -y -r 30 -f lavfi -i $src -t $sec -fps_mode vfr -vf hwdownload,format=bgra,scale=320:180,format=yuv420p -c:v libx264 -preset ultrafast -g 1 $name.mkv" -PassThru -NoNewWindow -RedirectStandardError "$name.log"
 }
-foreach ($art in "blt", "flip") {
+# Dasselbe Programm noch einmal, bei dem Windows die Vollbildoptimierung nicht anwenden darf.
+Copy-Item vollbild.exe vollbild-ohne.exe
+$flags = "HKCU:/Software/Microsoft/Windows NT/CurrentVersion/AppCompatFlags/Layers"
+[void](New-Item $flags -Force)
+Set-ItemProperty $flags (Get-Item vollbild-ohne.exe).FullName "~ DISABLEDXMAXIMIZEDWINDOWEDMODE"
+foreach ($art in "blt", "ohne-blt", "ohne-flip") {
   "======== $art"
-  $p = Start-Process ./vollbild.exe $art -PassThru -NoNewWindow -RedirectStandardOutput "$art.txt"
+  $exe = if ($art -like "ohne*") { "./vollbild-ohne.exe" } else { "./vollbild.exe" }
+  $p = Start-Process $exe ($art -replace "ohne-")  -PassThru -NoNewWindow -RedirectStandardOutput "$art.txt"
   Start-Sleep -Milliseconds 1500
   $hwnd = (Select-String 'hwnd=(\d+)' "$art.txt").Matches[0].Groups[1].Value
-  $mon = (Add-Type -PassThru -Name "M$art" -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr MonitorFromWindow(System.IntPtr h, uint f);')::MonitorFromWindow([IntPtr][int64]$hwnd, 1)
+  $mon = (Add-Type -PassThru -Name "M$($art -replace '-')" -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr MonitorFromWindow(System.IntPtr h, uint f);')::MonitorFromWindow([IntPtr][int64]$hwnd, 1)
   $all = @(rec "$art-fenster-ab-menue" "gfxcapture=hwnd=${hwnd}:max_framerate=60" 24)
   Start-Sleep 6
   $all += rec "$art-fenster" "gfxcapture=hwnd=${hwnd}:max_framerate=60" 16
@@ -19,9 +25,9 @@ foreach ($art in "blt", "flip") {
   $all | Where-Object { !$_.HasExited } | ForEach-Object { "haengt: $($_.Id)"; $_.Kill() }
   Start-Sleep 1
   Get-Content "$art.txt"
-  Get-ChildItem "$art-*.mkv" | ForEach-Object {
-    "--- $($_.BaseName) $($_.Length)"
-    Get-Content "$($_.BaseName).log" | Select-Object -Last 3
-    python versuch/farben.py $ff $_.FullName
+  Get-ChildItem "$art-*.log" | ForEach-Object {
+    "--- $($_.BaseName)"
+    Get-Content $_.FullName | Select-Object -First 4
+    python versuch/farben.py $ff "$($_.BaseName).mkv"
   }
 }

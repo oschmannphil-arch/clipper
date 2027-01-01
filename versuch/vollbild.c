@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
         r = IDXGISwapChain_Present(sc, 0, 0);
         n++;
         if (t > 19000) SetCursorPos(w / 2 + n % 50, h / 2);
-        if (t / 1000 != last) {
+        if (t / 1000 != last && (t / 1000 < 8 || t / 1000 % 5 == 0)) {
             last = t / 1000;
             BOOL on = 0; IDXGISwapChain_GetFullscreenState(sc, &on, 0);
             QUERY_USER_NOTIFICATION_STATE q = 0; SHQueryUserNotificationState(&q);
