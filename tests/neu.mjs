@@ -47,6 +47,8 @@ function pressAnd(after, ...keys) {
 }
 const overlayText = `$t = New-Object Text.StringBuilder 200; foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { [void][Win.K]::GetWindowText($w, $t, 200); break }; Start-Sleep -Milliseconds 30 }; $t.ToString()`;
 const running = (name) => Number(ps(`@(Get-Process ${name} -ErrorAction Ignore).Count`));
+/** Womit ffmpeg gerade beschäftigt ist und seit wann. */
+const coders = () => ps("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\" | ForEach-Object { $_.CreationDate.ToString('HH:mm:ss') + ' ' + $_.CommandLine }; exit 0");
 // Nur die WebView-Prozesse von clipper, andere Programme benutzen denselben Namen.
 const browsers = () => Number(ps("@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object CommandLine -Match 'dev.clipper.desktop').Count"));
 const windows = () => Number(ps("@(Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').Count"));
@@ -69,7 +71,7 @@ function probe(file) {
   const video = out.streams.find((s) => s.codec_type === "video");
   const errors = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-f", "null", "-"], { encoding: "utf8" }).stderr;
   // Helligkeit und Kontrast des letzten Bildes, damit ein schwarzes Bild auffällt.
-  const stats = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vf", "signalstats,metadata=print:file=-", "-an", "-f", "null", "-"], { encoding: "utf8" }).stdout;
+  const stats = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vf", "signalstats,metadata=print:file=-", "-an", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 1e8 }).stdout;
   const last = (key) => Number([...stats.matchAll(new RegExp(`${key}=([\\d.]+)`, "g"))].at(-1)?.[1]);
   // Ohne echten Ton steht in der Datei zwar eine Spur, aber sie ist leer.
   const audible = Math.min(...out.streams.filter((s) => s.codec_type === "audio").map((s) => Number(s.duration)));
@@ -119,8 +121,45 @@ async function connect() {
   main.on("pageerror", (e) => check("Fehler in der Oberfläche", false, e.message));
 }
 
+// Derselbe Stand, als Version 0.9.0 gebaut, meldet das neueste Release und aktualisiert sich darauf.
+if (env.TEST_UPDATE === "true") {
+  execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
+  await until("Installation", 60, () => fs.existsSync(app));
+  fs.copyFileSync("alt/clipper.exe", app);
+  const installed = () => ps(`(Get-Item '${app}').VersionInfo.ProductVersion`);
+  const before = installed();
+  await start();
+  const toast = () => ps(`[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime];
+    [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('dev.clipper.desktop') | ForEach-Object { $_.Content.InnerText }; exit 0`);
+  await until("Benachrichtigung", 30, () => toast().includes(`clipper ${version} is available`)).catch(() => {});
+  check("Benachrichtigung über das Update", toast().includes(`clipper ${version} is available`), toast());
+  await until("Hinweis im Fenster", 15, async () => (await main.textContent("#notice")).includes(version));
+  check("Hinweis im Fenster", before === "0.9.0", { before, text: await main.textContent("#notice") });
+  await main.click("#notice >> text=Install now", { noWaitAfter: true }).catch(() => {}); // Die App beendet sich dabei
+  await until("Update installiert", 120, () => installed() === version);
+  await until("Neustart nach dem Update", 60, () => running("clipper") === 1);
+  check("Update installiert und neu gestartet", true, installed());
+  await browser.close().catch(() => {});
+  const left = () => ps("Get-Process clipper -ErrorAction Ignore | ForEach-Object { \"$($_.Id) seit $($_.StartTime.ToString('HH:mm:ss'))\" }; exit 0");
+  const [before_kill, killed] = [left(), new Date().toTimeString().slice(0, 8)];
+  ["clipper", "ffmpeg", "msedgewebview2"].forEach(kill);
+  await sleep(3000);
+  // Die stille Installation danach bricht ab, solange noch ein clipper läuft.
+  const after_kill = left();
+  if (after_kill) console.log(`       clipper lief nach dem Beenden weiter: ${after_kill}, vorher ${before_kill}, beendet um ${killed}`);
+  await until("clipper beendet", 20, () => !left() || void kill("clipper"));
+}
+
 execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/S"]);
 await until("Installation", 60, () => fs.existsSync(app));
+const shortcut = path.join(ps("[Environment]::GetFolderPath('Desktop')"), "clipper.lnk");
+fs.rmSync(shortcut, { force: true });
+// So ruft die App ihr Update auf. Dabei läuft sie selbst oder ihr ffmpeg manchmal noch ein paar Sekunden.
+spawn(path.join(path.dirname(app), "ffmpeg.exe"), ["-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2", "-t", "5", "-f", "null", "-"], { stdio: "ignore" });
+await sleep(1000);
+execFileSync(path.resolve("target/release/bundle/nsis", setup), ["/P"], { timeout: 60_000 });
+check("Update legt keine Desktop-Verknüpfung an", !fs.existsSync(shortcut));
+check("ffmpeg liegt neben der App", fs.existsSync(path.join(path.dirname(app), "ffmpeg.exe")));
 const state = () => main.evaluate(() => window.__TAURI__.core.invoke("state"));
 const buffered = (seconds) => until(`${seconds} s im Puffer`, 90, async () => (await state()).buffered >= seconds);
 const show = () => main.click("#filters >> text=Alle");
@@ -129,73 +168,74 @@ const clipboard = () => ps("(Get-Clipboard -Format FileDropList).Name");
 const pick = (label, value) => main.selectOption(`select[aria-label="${label}"]`, value);
 const row = (text) => main.locator(".row", { hasText: text });
 
+// Ein HEVC-Clip, wie ihn clipper bis Version 1.3 auf Wunsch aufnahm.
+const hevc = path.join(clips, "Desktop", "Alter Clip.mp4");
+fs.mkdirSync(path.dirname(hevc), { recursive: true });
+spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60", "-f", "lavfi", "-i", "sine", "-t", "25",
+  "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", "-tag:v", "hvc1", "-c:a", "aac", hevc]);
+
+// Ein Steam-Ordner mit den Spielen, die clipper für Auto-Clips einstellen muss.
+const steam = path.join(env.RUNNER_TEMP, "Steam");
+const csConfig = path.join(steam, "steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/gamestate_integration_clipper.cfg");
+const dotaConfig = path.join(steam, "steamapps/common/dota 2 beta/game/dota/cfg/gamestate_integration/gamestate_integration_clipper.cfg");
+const rlConfigs = [path.join(ps("[Environment]::GetFolderPath('MyDocuments')"), "My Games/Rocket League/TAGame/Config/TAStatsAPI.ini"),
+  path.join(steam, "steamapps/common/rocketleague/TAGame/Config/DefaultStatsAPI.ini")];
+const rates = () => rlConfigs.map((file) => fs.readFileSync(file, "utf8").match(/PacketSendRate=(.*)\r/)[1]).join();
+// Den Unterordner für Dota 2 legt clipper selbst an.
+[csConfig, path.dirname(dotaConfig), ...rlConfigs, path.join(steam, "steamapps/common/FPSAimTrainer/FPSAimTrainer/stats/x")].forEach((file) => fs.mkdirSync(path.dirname(file), { recursive: true }));
+rlConfigs.forEach((file) => fs.writeFileSync(file, "[TAGame.MatchStatsExporter_TA]\r\nPort=49125\r\nPacketSendRate=0\r\n"));
+ps(`[void](New-Item 'HKCU:\\Software\\Valve\\Steam' -Force); Set-ItemProperty 'HKCU:\\Software\\Valve\\Steam' SteamPath '${steam.replaceAll("\\", "/")}'`);
 
 const config = path.join(env.APPDATA, "dev.clipper.desktop", "settings.json");
 fs.mkdirSync(path.dirname(config), { recursive: true });
 fs.writeFileSync(config, JSON.stringify({ tuned: true, language: "de", close_in_game: false }));
 const say = (...x) => console.log(new Date().toISOString().slice(11, 23), ...x.map((v) => (typeof v === "string" ? v : JSON.stringify(v))));
-const list = () => ps(`Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices; public class L { delegate bool P(IntPtr w, IntPtr l);
-  [DllImport("user32.dll")] static extern bool EnumWindows(P p, IntPtr l); [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint p);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w); [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w); [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n); [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
-  public static string All(uint id) { var o = new StringBuilder(); EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); if (p == id && IsWindowVisible(w)) { var c = new StringBuilder(200); var t = new StringBuilder(200); GetClassName(w, c, 200); GetWindowText(w, t, 200); o.Append("[" + c + "|" + t + (IsIconic(w) ? "|minimiert" : "") + (w == GetForegroundWindow() ? "|vorn" : "") + "]"); } return true; }, IntPtr.Zero); return o.ToString(); } }'; $c = Get-Process clipper; [L]::All($c.Id) + ' Hauptfenster: ' + $c.MainWindowTitle`);
+let game, clock;
 try {
   await start();
   await until("Aufnahme", 90, async () => (await state()).status.state === "recording");
-  await buffered(3);
-  say("offen", list());
-  // Overwatch wie von Battle.net installiert, aber im Fenster.
-  const folder = "C:/Program Files (x86)/Overwatch/_retail_";
-  fs.mkdirSync(folder, { recursive: true });
-  fs.copyFileSync(ps("(Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName"), `${folder}/Overwatch.exe`);
-  const game = spawn(`${folder}/Overwatch.exe`, ["-loglevel", "error", "-window_title", "Overwatch", "-f", "lavfi", "-i", "testsrc2=s=800x450:r=30"],
-    { stdio: "ignore", env: { ...env, SDL_RENDER_DRIVER: "software", SDL_AUDIODRIVER: "dummy" } });
-  await sleep(3000);
-  ps("(New-Object -ComObject WScript.Shell).AppActivate('Overwatch')");
-  await until("Overwatch erkannt", 20, async () => (await state()).game === "Overwatch");
-  check("Overwatch im Fenster erkannt", true);
+  // ---------- Spiel erkennen ----------
+  const ffplay = ps("(Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName");
+  /** Startet ein Programm, das für clipper aussieht wie das Spiel `name` aus Steam. */
+  const open = async (name, input = ["-f", "lavfi", "-i", "testsrc2=s=800x450:r=30"]) => {
+    const folder = path.join(steam, "steamapps", "common", name);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.copyFileSync(ffplay, path.join(folder, "testspiel.exe"));
+    game = spawn(path.join(folder, "testspiel.exe"), ["-loglevel", "error", "-stats", "-window_title", `${name} Fenster`, ...input],
+      { stdio: ["ignore", "ignore", "pipe"], env: { ...env, SDL_RENDER_DRIVER: "software", SDL_AUDIODRIVER: "dummy" } });
+    game.stderr.on("data", (text) => { clock = String(text).trim(); });
+    await sleep(3000);
+    front(name);
+  };
+  const front = (name) => ps(`(New-Object -ComObject WScript.Shell).AppActivate('${name} Fenster')`);
+  const play = async (name, input) => {
+    await open(name, input);
+    await until(`${name} erkannt`, 20, async () => (await state()).game === name);
+    await sleep(3000);
+    await until(`${name} wird aufgenommen`, 60, async () => (await state()).status.state === "recording" && (await state()).buffered < 8);
+  };
+
+  // ---------- Exklusives Vollbild ----------
+  // Fenster und Bildschirm zeigen dann nur ein altes Bild. Den Weg daran vorbei gibt es hier ohne Grafikkarte nicht,
+  // also muss clipper Bescheid sagen und darf nicht das alte Bild speichern.
+  const full = path.join(steam, "steamapps", "common", "Vollbild", "vollbild.exe");
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  execFileSync("gcc", ["tests/vollbild.c", "-o", full, "-ld3d11"]);
+  const layers = "HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
+  ps(`[void](New-Item '${layers}' -Force); Set-ItemProperty '${layers}' '${full}' '~ DISABLEDXMAXIMIZEDWINDOWEDMODE'`);
+  game = spawn(full, ["Vollbild Fenster"], { stdio: "ignore" });
+  await sleep(2000);
+  front("Vollbild");
+  const hint = await until("Hinweis zum Vollbild", 40, async () => (await state()).blocked).catch(() => null);
+  check("Exklusives Vollbild: Hinweis statt altem Bild", hint?.startsWith("Vollbild läuft") && (await state()).buffered === 0, await state());
+  game.kill();
+  await until("Desktop wird wieder aufgenommen", 40, async () => { const s = await state(); return s.game === null && s.status.state === "recording"; });
+  check("Hinweis bleibt nach dem Spiel stehen", (await main.textContent("#notice")) === hint, await main.textContent("#notice"));
+  await play("Vollbild");
+  check("Im Fenster verschwindet er", await until("Hinweis weg", 15, async () => !(await state()).blocked).catch(() => false), (await state()).blocked);
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
-  await buffered(3);
-  await browser.close();
-  // Über den Titel gesucht: Was Windows für das Hauptfenster hält, wechselt mit der Einblendung.
-  const titled = (action) => ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);'; $w = [Win.M]::FindWindow([NullString]::Value, 'clipper'); ${action}`);
-  const present = () => titled("$w -ne [IntPtr]::Zero") === "True";
-  const showAs = (command) => titled(`[void][Win.M]::ShowWindowAsync($w, ${command})`);
-  const minimize = async () => {
-    showAs(6);
-    await until("Browser nach Minimieren beendet", 30, () => !browsers());
-  };
-  await minimize();
-  check("Minimiert bleibt clipper in der Taskleiste", present());
-  memory("Arbeitsspeicher minimiert");
-  showAs(9);
-  await until("Oberfläche aus der Taskleiste zurück", 30, browsers);
-  await connect();
-  await show();
-  check("Aus der Taskleiste geöffnet, genau ein Fenster", windows() === 1 && !(await main.evaluate(() => document.hidden)));
-  await browser.close();
-  await minimize();
-  await created(".mp4", () => press("F8"));
-  check("Minimiert ohne Browser, Clips gehen weiter", running("clipper") === 1 && running("ffmpeg") === 1);
-  // Auch der Platzhalter lässt sich schließen, die Aufnahme läuft trotzdem weiter.
-  check("Platzhalter ist noch da", present());
-  titled("[void][Win.M]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)");
-  await until("Platzhalter zu", 15, () => !present());
-  check("Aus der Taskleiste geschlossen läuft clipper weiter", running("clipper") === 1 && running("ffmpeg") === 1);
-  memory("Arbeitsspeicher geschlossen");
-  // Ohne Spiel führt ein Klick auf die Einblendung zum Bearbeiten, auch wenn das Fenster zu ist.
-  await sleep(8000); // Die vorige Einblendung würde beim Erscheinen der neuen verschwinden.
-  const clicked = pressAnd(`foreach ($i in 1..300) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 30 };
-    Start-Sleep -Milliseconds 500; $r = New-Object int[] 4; [void][Win.K]::GetWindowRect($w, $r); [void][Win.K]::SetCursorPos(($r[0] + $r[2]) / 2, ($r[1] + $r[3]) / 2);
-    Start-Sleep -Milliseconds 100; [Win.K]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [Win.K]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero);
-    "Fenster $w bei $r"`, "F8");
-  await until(`Fenster nach Klick, ${clicked}`, 20, windows);
-  await connect();
-  await main.waitForSelector("#editor:not([hidden])");
-  check("Klick auf die Einblendung öffnet den Editor", true, await main.inputValue("#project-title"));
+
 } catch (error) { failed++; say("Abbruch", error.stack); } finally {
   await browser?.close().catch(() => {});
   kill("clipper");

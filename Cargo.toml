@@ -1,6 +1,6 @@
 [package]
 name = "clipper"
-version = "1.5.1"
+version = "1.5.2"
 repository = "https://github.com/oschmannphil-arch/clipper"
 edition = "2024"
 
@@ -29,6 +29,7 @@ wasapi = "0.29"
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Ole", "Win32_UI_Shell_Common"] }
 windows-core = "0.101"
 windows-sys = { version = "0.101.0", features = [
+    "Wdk_Graphics_Direct3D",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

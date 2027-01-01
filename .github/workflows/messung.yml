@@ -2,11 +2,32 @@ name: Messung
 on: push
 permissions: {}
 jobs:
-  vollbild:
+  ziehen:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - run: pip install -q windows-capture==2.0.1
-      - run: gcc -O1 -o vollbild.exe versuch/vollbild.c -ld3d11 -ldxgi -lshell32 -lgdi32 -ldxguid -luuid
-      - run: ./versuch/lauf.ps1
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-
+      - name: ffmpeg holen
+        run: |
+          # Spätere Fassungen verlangen für NVENC den Treiber 610. Den gibt es für GTX 10 und ältere Karten nicht, dort
+          # nähme die CPU auf und das Spiel verlöre FPS. 8.1 braucht nur 570.
+          choco install ffmpeg --version 8.1 --no-progress -y
+          $ffmpeg = Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $license = Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg/tools -Recurse -File | Where-Object Name -Match '^LICENSE' | Select-Object -First 1
+          mkdir redist | Out-Null
+          Copy-Item $ffmpeg.FullName redist/ffmpeg.exe
+          Copy-Item $license.FullName redist/ffmpeg-LICENSE.txt
+
+      - run: |
+          if (Test-Path target/release/bundle) { Remove-Item target/release/bundle -Recurse }
+          npx --yes @tauri-apps/cli@2.13.1 build --config tauri.release.json
+      - run: |
+          npm install --no-save --no-package-lock playwright-core@1.66.1
+          node tests/neu.mjs

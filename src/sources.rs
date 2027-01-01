@@ -16,6 +16,8 @@ pub struct Rect {
 pub enum Grab {
     Screen { handle: isize, primary: bool },
     Window { handle: isize },
+    /// Hauptbildschirm, solange ein Spiel ihn im exklusiven Vollbild für sich allein hat.
+    Exclusive,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -95,6 +97,15 @@ impl Watcher {
     /// Ziel für die Einstellung, `None` heißt warten (kein Spiel, Fenster zu oder minimiert).
     pub fn resolve(&mut self, source: &Source, own: &[String]) -> Option<Target> {
         self.update_game(own);
+        let mut target = self.choose(source)?;
+        // shortcut: nur auf dem Hauptbildschirm, denn ddagrab zählt die anderen nicht wie Windows
+        if platform::exclusive() && platform::monitors().iter().any(|m| m.primary && m.rect == target.rect) {
+            target.grab = Grab::Exclusive;
+        }
+        Some(target)
+    }
+
+    fn choose(&self, source: &Source) -> Option<Target> {
         let game = self.game.as_ref().map(|(_, name)| name.clone());
         let screen = |monitor: Monitor| Target {
             grab: Grab::Screen { handle: monitor.handle, primary: monitor.primary },
@@ -155,6 +166,7 @@ mod platform {
     use std::mem::{size_of, zeroed};
     use std::ptr::null_mut;
 
+    use windows_sys::Wdk::Graphics::Direct3D::D3DKMTCheckExclusiveOwnership;
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
@@ -312,6 +324,11 @@ mod platform {
         (now.pid == window.pid).then_some(now)
     }
 
+    /// Hat ein Spiel einen Bildschirm ganz für sich? Im gewöhnlichen „optimierten“ Vollbild ist das nicht so.
+    pub fn exclusive() -> bool {
+        unsafe { D3DKMTCheckExclusiveOwnership() != 0 }
+    }
+
     pub fn is_key_down(vk: i32) -> bool {
         unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 }
     }
@@ -325,6 +342,10 @@ mod platform {
 
     pub fn BORDERLESS_WINDOW_CAPTURE() -> bool {
         true
+    }
+
+    pub fn exclusive() -> bool {
+        false
     }
 
     pub fn monitors() -> Vec<Monitor> {

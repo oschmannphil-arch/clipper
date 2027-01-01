@@ -1,5 +1,12 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.2", changes: [
+    "Spiele im exklusiven Vollbild werden richtig aufgenommen. Bisher zeigten Clips dort nur ein altes Bild, bei KovaaK's zum Beispiel das Menü statt des Szenarios.",
+    "Gibt Windows das Bild im exklusiven Vollbild nicht her, sagt clipper das jetzt und was du im Spiel umstellen musst.",
+  ], en: [
+    "Games in exclusive fullscreen are recorded properly. Until now clips only showed an old picture there, in KovaaK's for example the menu instead of the scenario.",
+    "If Windows doesn't hand over the picture in exclusive fullscreen, clipper now says so and tells you what to change in the game.",
+  ] },
   { version: "1.5.1", changes: [
     "clipper bleibt in der Taskleiste, wenn es minimiert wird. Bisher verschwand es ganz, auch wenn Windows das Fenster selbst minimiert hat, und sah wie geschlossen aus. Arbeitsspeicher spart es dabei weiter.",
     "Overwatch erkennt clipper jetzt immer, auch im Fenstermodus und egal wo es installiert ist. Andere Spiele aus Battle.net, die bisher nur im Vollbild gingen, klappen meist auch im Fenster.",

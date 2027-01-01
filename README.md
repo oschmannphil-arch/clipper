@@ -26,8 +26,8 @@ und Umschalt + Klick wählen mehrere Clips aus. Clips lassen sich mit der Maus d
 
 Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Dort legst du auch
 eine Taste fest, die den Puffer aus- und einschaltet, wie neue Clips heißen und welche Farben clipper hat. Schließt oder
-minimierst du das Fenster, läuft clipper ohne Oberfläche weiter und braucht weniger Arbeitsspeicher. Öffnen
-und beenden kannst du es dann über das Symbol im Infobereich. Startet ein Spiel, schließt sich das Fenster von selbst.
+minimierst du das Fenster, läuft clipper ohne Oberfläche weiter und braucht weniger Arbeitsspeicher. Minimiert bleibt
+es in der Taskleiste, geschlossen öffnest du es über das Symbol im Infobereich. Dort lässt es sich auch beenden. Startet ein Spiel, schließt sich das Fenster von selbst.
 Das lässt sich unter „Programm“ ausschalten.
 
 ## Gut zu wissen

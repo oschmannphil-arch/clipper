@@ -325,6 +325,27 @@ try {
   await main.click('input[aria-label="Fenster beim Spielstart schließen"]');
   await until("Schalter aus", 10, async () => !(await state()).settings.close_in_game);
 
+  // ---------- Exklusives Vollbild ----------
+  // Fenster und Bildschirm zeigen dann nur ein altes Bild. Den Weg daran vorbei gibt es hier ohne Grafikkarte nicht,
+  // also muss clipper Bescheid sagen und darf nicht das alte Bild speichern.
+  const full = path.join(steam, "steamapps", "common", "Vollbild", "vollbild.exe");
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  execFileSync("gcc", ["tests/vollbild.c", "-o", full, "-ld3d11"]);
+  const layers = "HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
+  ps(`[void](New-Item '${layers}' -Force); Set-ItemProperty '${layers}' '${full}' '~ DISABLEDXMAXIMIZEDWINDOWEDMODE'`);
+  game = spawn(full, ["Vollbild Fenster"], { stdio: "ignore" });
+  await sleep(2000);
+  front("Vollbild");
+  const hint = await until("Hinweis zum Vollbild", 40, async () => (await state()).blocked).catch(() => null);
+  check("Exklusives Vollbild: Hinweis statt altem Bild", hint?.startsWith("Vollbild läuft") && (await state()).buffered === 0, await state());
+  game.kill();
+  await until("Desktop wird wieder aufgenommen", 40, async () => { const s = await state(); return s.game === null && s.status.state === "recording"; });
+  check("Hinweis bleibt nach dem Spiel stehen", (await main.textContent("#notice")) === hint, await main.textContent("#notice"));
+  await play("Vollbild");
+  check("Im Fenster verschwindet er", await until("Hinweis weg", 15, async () => !(await state()).blocked).catch(() => false), (await state()).blocked);
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+
   await play("Test Spiel");
   check("Spiel erkannt, mit ausgeschaltetem Schalter bleibt das Fenster offen", windows());
   await buffered(10);
@@ -812,15 +833,18 @@ try {
   await sleep(2500);
   await main.screenshot({ path: "bericht/bibliothek.png" });
   await browser.close();
-  const showAs = (command) => ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);';
-    [void][Win.M]::ShowWindowAsync((Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').MainWindowHandle, ${command})`);
+  // Über den Titel gesucht: Was Windows für das Hauptfenster hält, wechselt mit der Einblendung.
+  const titled = (action) => ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);'; $w = [Win.M]::FindWindow([NullString]::Value, 'clipper'); ${action}`);
+  const present = () => titled("$w -ne [IntPtr]::Zero") === "True";
+  const showAs = (command) => titled(`[void][Win.M]::ShowWindowAsync($w, ${command})`);
   const minimize = async () => {
     showAs(6);
     await until("Browser nach Minimieren beendet", 30, () => !browsers());
   };
-  // Erst nachsehen, dann speichern: Solange die Einblendung zu sehen ist, hält Windows die für das Hauptfenster.
   await minimize();
-  check("Minimiert bleibt clipper in der Taskleiste", windows() === 1);
+  check("Minimiert bleibt clipper in der Taskleiste", present());
   memory("Arbeitsspeicher minimiert");
   showAs(9);
   await until("Oberfläche aus der Taskleiste zurück", 30, browsers);
@@ -832,9 +856,9 @@ try {
   await created(".mp4", () => press("F8"));
   check("Minimiert ohne Browser, Clips gehen weiter", running("clipper") === 1 && running("ffmpeg") === 1);
   // Auch der Platzhalter lässt sich schließen, die Aufnahme läuft trotzdem weiter.
-  await until("Einblendung weg, Platzhalter da", 15, windows);
-  ps("[void](Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').CloseMainWindow()");
-  await until("Platzhalter zu", 15, () => !windows());
+  check("Platzhalter ist noch da", present());
+  titled("[void][Win.M]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)");
+  await until("Platzhalter zu", 15, () => !present());
   check("Aus der Taskleiste geschlossen läuft clipper weiter", running("clipper") === 1 && running("ffmpeg") === 1);
   memory("Arbeitsspeicher geschlossen");
   // Ohne Spiel führt ein Klick auf die Einblendung zum Bearbeiten, auch wenn das Fenster zu ist.

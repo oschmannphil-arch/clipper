@@ -16,7 +16,7 @@ use crate::moments::Report;
 use crate::ring::{PACKET, Ring, starts_picture};
 use crate::settings::{Encoder, Settings, Source};
 use crate::sources::{self, Grab, Target, Watcher};
-use crate::text::t;
+use crate::text::{say, t};
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -63,6 +63,8 @@ pub struct Recorder {
     /// Letztes Bild einer Quelle, die laufend welche liefern muss. `None` bei Fenstern, die dürfen stillstehen.
     last_picture: Mutex<Option<Instant>>,
     tape: Mutex<Option<Tape>>,
+    /// Hinweis zu einem Spiel, dessen Bild Windows nicht hergibt. Er bleibt, bis es klappt, denn im Spiel sieht ihn niemand.
+    pub blocked: Mutex<Option<(String, String)>>,
     on_tape_cut: Box<dyn Fn(FinishedTape) + Send + Sync>,
     /// Was für Auto-Clips infrage kommt.
     reports: Sender<Report>,
@@ -82,6 +84,7 @@ impl Recorder {
             child: Mutex::new(None),
             last_picture: Mutex::new(None),
             tape: Mutex::new(None),
+            blocked: Mutex::new(None),
             on_tape_cut: Box::new(on_tape_cut),
             reports,
         }
@@ -245,6 +248,21 @@ impl Recorder {
         restart
     }
 
+    /// Manche Fassungen von Windows 11 geben im exklusiven Vollbild gar kein Bild her (obsproject/obs-studio#14021).
+    fn give_up(&self, target: &Target, epoch: u64) {
+        let game = target.game.clone().unwrap_or_else(|| t("Das Spiel", "The game").into());
+        let message = say!(
+            "{game} läuft im exklusiven Vollbild, und Windows gibt das Bild dort nicht her. Stell im Spiel „Randlos“ ein (Borderless).",
+            "{game} runs in exclusive fullscreen, where Windows doesn't let clipper see the picture. Set the game to borderless."
+        );
+        // Sonst käme mit der Taste noch das Menü von vorher.
+        self.ring.lock().unwrap().clear();
+        *self.blocked.lock().unwrap() = Some((game, message.clone()));
+        self.set(Status::Failed { message });
+        // Jeder Versuch kostet das Spiel FPS. Ein neuer Anzeigemodus beendet das Warten sofort.
+        self.wait(epoch, Duration::from_secs(60));
+    }
+
     /// Nimmt auf, solange das Programm lebt. Läuft in einem eigenen Thread.
     pub fn run(&self) {
         let mut known = Vec::new();
@@ -271,6 +289,7 @@ impl Recorder {
             }
             match capture::detect(&settings, &target, &mut known, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
                 Ok(video) => {
+                    let began = Instant::now();
                     let result = self.record(&video, &settings, &target, epoch);
                     *self.last_picture.lock().unwrap() = None;
                     self.rate.store(0, Ordering::Relaxed);
@@ -280,6 +299,10 @@ impl Recorder {
                     }
                     if self.epoch.load(Ordering::Relaxed) == epoch {
                         capture::log(&format!("Aufnahme unterbrochen: {result:?}"));
+                        if target.grab == Grab::Exclusive && began.elapsed() < Duration::from_secs(10) {
+                            self.give_up(&target, epoch);
+                            continue;
+                        }
                         self.set(Status::Failed { message: t("Die Aufnahme wurde unterbrochen und startet neu.", "The recording was interrupted and is restarting.").into() });
                         self.wait(epoch, Duration::from_secs(2));
                     }
@@ -290,6 +313,7 @@ impl Recorder {
                 }
                 // Während der Suche hat sich etwas geändert, also mit dem neuen Stand von vorn.
                 Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => {}
+                Err(DetectError::NothingWorks) if target.grab == Grab::Exclusive => self.give_up(&target, epoch),
                 Err(DetectError::NothingWorks) => {
                     self.set(Status::Failed { message: t("Der Bildschirm lässt sich gerade nicht aufnehmen.", "The screen can't be recorded right now.").into() });
                     self.wait(epoch, Duration::from_secs(5));
@@ -322,6 +346,7 @@ impl Recorder {
             if tick.elapsed() > Duration::from_secs(2) {
                 self.rate.store((recent as f64 / tick.elapsed().as_secs_f64()).round() as u32, Ordering::Relaxed);
                 (recent, tick) = (0, Instant::now());
+                self.blocked.lock().unwrap().take_if(|(game, _)| target.game.as_ref() == Some(game));
             }
             if since.elapsed() > Duration::from_secs(60) {
                 capture::log(&format!("{:.0} von {} Bildern pro Sekunde", frames as f64 / since.elapsed().as_secs_f64(), settings.fps));

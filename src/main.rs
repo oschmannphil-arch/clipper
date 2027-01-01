@@ -85,6 +85,7 @@ struct View {
     /// Was davon gerade gilt, im Spiel also mit dessen eigenen Werten.
     active: Settings,
     taken: Vec<String>,
+    blocked: Option<String>,
     /// Bitrate in kbit/s inklusive Ton, für die Schätzung von Dateigröße und Speicherbedarf.
     kbit: u32,
     /// `None`, solange noch gesucht wird.
@@ -120,6 +121,7 @@ fn state(app: State<App>) -> View {
         next_name: clips::title(&active.clip_name, app.recorder.game().as_deref()),
         active,
         taken: app.taken.lock().unwrap().clone(),
+        blocked: app.recorder.blocked.lock().unwrap().as_ref().map(|(_, message)| message.clone()),
         encoders: app.hardware.lock().unwrap().clone(),
         update: app.update.lock().unwrap().clone(),
         version: env!("CARGO_PKG_VERSION"),
