@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::capture::command;
+use crate::text::{say, t};
 
 #[derive(Deserialize)]
 struct Release {
@@ -26,6 +27,7 @@ pub struct Update {
     pub version: String,
     /// Die Stichpunkte aus der Beschreibung des Releases.
     notes: Vec<String>,
+    notes_en: Vec<String>,
     #[serde(skip)]
     url: String,
     #[serde(skip)]
@@ -44,8 +46,11 @@ fn newer(release: Release, current: &str) -> Option<Update> {
     let repository = format!("{}/releases/download/", env!("CARGO_PKG_REPOSITORY"));
     let sha256 = asset.digest?.strip_prefix("sha256:")?.to_lowercase();
     let body = release.body.unwrap_or_default();
+    // tests/notes.mjs schreibt Deutsch mit `-` und Englisch mit `*`.
+    let notes = |mark| body.lines().filter_map(|l| l.strip_prefix(mark)).map(|l| l.trim().to_string()).collect();
     asset.browser_download_url.starts_with(&repository).then(|| Update {
-        notes: body.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.trim().to_string()).collect(),
+        notes: notes("- "),
+        notes_en: notes("* "),
         version: release.tag_name.trim_start_matches('v').to_string(),
         url: asset.browser_download_url,
         sha256,
@@ -66,8 +71,8 @@ pub fn check() -> Result<Option<Update>, String> {
             let release = serde_json::from_str(body).map_err(|e| e.to_string())?;
             Ok(newer(release, env!("CARGO_PKG_VERSION")))
         }
-        "404" => Err("Keine Version gefunden. Solange das GitHub-Repo privat ist, kann clipper dort nicht nachsehen.".into()),
-        _ => Err("GitHub ist gerade nicht erreichbar.".into()),
+        "404" => Err(t("Keine Version gefunden. Solange das GitHub-Repo privat ist, kann clipper dort nicht nachsehen.", "No version found. clipper can't check while the GitHub repository is private.").into()),
+        _ => Err(t("GitHub ist gerade nicht erreichbar.", "GitHub can't be reached right now.").into()),
     }
 }
 
@@ -76,8 +81,8 @@ pub fn check() -> Result<Option<Update>, String> {
 pub fn notify(version: &str, open: impl Fn() + Send + 'static) {
     // Dieselbe Kennung trägt der Startmenü-Eintrag, sonst zeigt Windows nichts an.
     let result = tauri_winrt_notification::Toast::new("dev.clipper.desktop")
-        .title(&format!("clipper {version} ist da"))
-        .text1("Klick hier, um das Update zu installieren.")
+        .title(&say!("clipper {version} ist da", "clipper {version} is available"))
+        .text1(t("Klick hier, um das Update zu installieren.", "Click here to install the update."))
         .on_activated(move |_| {
             open();
             Ok(())
@@ -90,7 +95,7 @@ pub fn notify(version: &str, open: impl Fn() + Send + 'static) {
 
 #[cfg(not(windows))]
 pub fn notify(version: &str, _open: impl Fn() + Send + 'static) {
-    crate::capture::log(&format!("Benachrichtigung: clipper {version} ist da"));
+    crate::capture::log(&say!("Benachrichtigung: clipper {version} ist da", "Notification: clipper {version} is available"));
 }
 
 /// Lädt den Installer und prüft ihn gegen die Prüfsumme von GitHub.
@@ -107,7 +112,7 @@ pub fn download(update: &Update) -> Result<PathBuf, String> {
     let sha256: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
     if !status.success() || sha256 != update.sha256 {
         let _ = std::fs::remove_file(&file);
-        return Err("Das Update kam nicht vollständig an. Versuch es später noch einmal.".into());
+        return Err(t("Das Update kam nicht vollständig an. Versuch es später noch einmal.", "The update didn't arrive completely. Try again later.").into());
     }
     Ok(file)
 }
@@ -124,7 +129,7 @@ mod tests {
     fn release(tag: &str, url: &str) -> Release {
         let digest = Some("sha256:AB".into());
         let asset = Asset { name: "clipper_1.0.0_x64-setup.exe".into(), browser_download_url: url.into(), digest };
-        Release { body: Some("- Eins\r\n- Zwei\r\n\r\nLade die Datei.".into()), tag_name: tag.into(), assets: vec![asset] }
+        Release { body: Some("- Eins\r\n- Zwei\r\n\r\n* One\r\n\r\nLade die Datei.".into()), tag_name: tag.into(), assets: vec![asset] }
     }
 
     #[test]
@@ -139,6 +144,7 @@ mod tests {
         let update = newer(release("v1.10.0", ours), "1.9.3").unwrap();
         assert_eq!((update.version.as_str(), update.sha256.as_str()), ("1.10.0", "ab"));
         assert_eq!(update.notes, ["Eins", "Zwei"]);
+        assert_eq!(update.notes_en, ["One"]);
         assert!(newer(release("v1.9.3", ours), "1.9.3").is_none());
         assert!(newer(release("v1.8.0", ours), "1.9.3").is_none());
         assert!(newer(release("v2.0.0", "https://example.com/clipper-setup.exe"), "1.9.3").is_none());

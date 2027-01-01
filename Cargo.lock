@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "clipper"
-version = "1.0.9"
+version = "1.5.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -540,6 +540,7 @@ dependencies = [
  "tauri-winrt-notification",
  "trash",
  "wasapi",
+ "windows",
  "windows-core 0.101.0",
  "windows-sys 0.101.0",
 ]

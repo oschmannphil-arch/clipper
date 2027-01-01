@@ -1,6 +1,6 @@
 //! Startet ffmpeg zum Aufnehmen und sucht die schnellste Variante, die auf diesem PC läuft.
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
@@ -53,9 +53,22 @@ pub fn ffmpeg(args: &str) -> Command {
     cmd
 }
 
+/// Für Exporte: Ein laufendes Spiel hat Vorrang.
+pub fn background(#[allow(unused)] cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
 /// Bricht ab, wenn `cancelled` es sagt oder nichts vorangeht: Ein stilles Fenster liefert keine Bilder.
 fn works(args: &str, cancelled: &dyn Fn() -> bool) -> Result<bool, DetectError> {
-    let mut child = ffmpeg(args).stdout(Stdio::null()).spawn().map_err(|e| {
+    succeeds(ffmpeg(args), args, cancelled)
+}
+
+fn succeeds(mut command: Command, args: &str, cancelled: &dyn Fn() -> bool) -> Result<bool, DetectError> {
+    let mut child = command.stdout(Stdio::null()).spawn().map_err(|e| {
         log(&format!("ffmpeg startet nicht: {e}"));
         DetectError::NoFfmpeg
     })?;
@@ -209,10 +222,54 @@ fn variants(input: &Input, chosen: Encoder, (w, h): (u32, u32)) -> Vec<Video> {
     list
 }
 
-/// Welche Hardware-Encoder dieser PC hat.
-pub fn hardware_encoders() -> Vec<Encoder> {
-    let test = |e: &Encoder| works(&format!("-f lavfi -i color=s=640x360 -frames:v 3 -vf format=nv12 {} -f null -", encoder_args(*e)), &|| false);
-    HARDWARE.into_iter().filter(|e| test(e).unwrap_or(false)).collect()
+/// Encoder, die auf der Grafikkarte dieses PCs laufen.
+pub fn hardware() -> Vec<Encoder> {
+    let test = |e: &Encoder| {
+        let args = format!("-f lavfi -i color=s=640x360 -frames:v 3 -vf format=nv12 {} -f null -", encoder_args(*e));
+        works(&args, &|| false).unwrap_or(false)
+    };
+    HARDWARE.into_iter().filter(test).collect()
+}
+
+/// Bilder pro Sekunde, die der Encoder schafft, 0 wenn es viel zu wenige sind. Der Puffer läuft dabei weiter,
+/// das Ergebnis ist also das, was zusätzlich noch geht.
+pub fn speed(encoder: Encoder, (w, h): (u32, u32), cancelled: &dyn Fn() -> bool) -> f64 {
+    let time = |frames: u32| {
+        let start = Instant::now();
+        // Wenige fertige Bilder in Schleife, sonst misst man das Malen statt das Kodieren.
+        let source = format!("testsrc2=s={w}x{h}:r=60,format=nv12,loop=loop=-1:size=6");
+        let args = format!("-f lavfi -i {source} -frames:v {frames} {} -b:v 20M -f null -", encoder_args(encoder));
+        let mut command = ffmpeg(&args);
+        background(&mut command);
+        succeeds(command, &args, cancelled).unwrap_or(false).then(|| start.elapsed().as_secs_f64())
+    };
+    match (time(10), time(250)) {
+        (Some(short), Some(long)) => 240.0 / (long - short).max(0.001),
+        _ => 0.0,
+    }
+}
+
+/// Bildraten, bei denen jedes Bild der Aufnahme gleich viele Bilder des Monitors dauert, die höchste zuerst.
+fn even_rates(hz: u32) -> Vec<u32> {
+    // 59,94 und ähnliche Raten meldet Windows abgerundet.
+    let hz = if [59, 74, 99, 119, 143, 164, 179, 239, 359].contains(&hz) { hz + 1 } else { hz };
+    (1..=hz / 50).filter(|d| hz.is_multiple_of(*d) && hz / d <= 120).map(|d| hz / d).collect()
+}
+
+/// Auflösung (0 = nativ) und Bildrate, die `speed` mit Reserve schafft.
+pub fn suggest(native: u32, hz: u32, mut speed: impl FnMut(u32) -> f64) -> (u32, u32) {
+    let rates = match even_rates(hz) {
+        rates if rates.is_empty() => vec![60],
+        rates => rates,
+    };
+    let smaller = [1440, 1080, 720].into_iter().filter(|h| *h < native);
+    for resolution in std::iter::once(0).chain(smaller) {
+        let speed = speed(if resolution == 0 { native } else { resolution });
+        if let Some(fps) = rates.iter().find(|fps| speed >= **fps as f64 * 1.5) {
+            return (resolution, *fps);
+        }
+    }
+    (if native > 720 { 720 } else { 0 }, 30)
 }
 
 /// Probiert die Varianten echt aus. `known` merkt sich, was schon einmal ging, denn jeder Versuch
@@ -239,8 +296,11 @@ pub fn detect(settings: &Settings, target: &Target, known: &mut Vec<String>, can
         }
         for video in variants(input, settings.encoder, size) {
             if test(&video)? {
-                known.retain(|label| !label.starts_with(input.label));
-                known.push(video.label.clone());
+                // Ein Ersatz wird nicht gemerkt, sonst bliebe es nach einem einzelnen Aussetzer bei der CPU.
+                if video.encoder != Encoder::Cpu || settings.encoder == Encoder::Cpu {
+                    known.retain(|label| !label.starts_with(input.label));
+                    known.push(video.label.clone());
+                }
                 return Ok(video);
             }
         }
@@ -254,8 +314,9 @@ const LEAD: f64 = 0.2;
 
 /// Startet die Aufnahme. Ton kommt über stdin, der fertige TS-Strom über stdout.
 /// Liefert auch den Nullpunkt der Zeitstempel. Bilder tragen die Uhrzeit, Ton zählt Samples ab dort,
-/// so bleibt beides synchron, auch wenn eine Seite pausiert.
-pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Child, Instant)> {
+/// so bleibt beides synchron, auch wenn eine Seite pausiert. Der Ton muss dieselbe Uhr benutzen: Stellt Windows
+/// sie nach, wäre das Bild sonst voraus, und ffmpeg hielte es dauerhaft an.
+pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Child, SystemTime)> {
     let kbit = settings.kbit(height);
     let tracks: &[&str] = if settings.audio.separate { &["mix", "game", "mic", "discord"] } else { &["mix"] };
     // -xerror: ohne Bild, etwa nach dem Sperrbildschirm, soll ffmpeg enden statt nur Ton aufzunehmen.
@@ -276,8 +337,8 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Chi
     for name in tracks {
         args += &format!("-map [{name}] ");
     }
-    let start = Instant::now();
-    let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let start = SystemTime::now();
+    let epoch = start.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
     let zero = epoch + LEAD;
     let zero = if video.steady {
         format!("setpts=PTS-{zero:.6}/TB,trim=start=0")
@@ -287,8 +348,8 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Chi
     };
     let sync = if video.steady { format!("-fps_mode cfr -r {}", settings.fps) } else { "-fps_mode vfr".into() };
     args += &format!(
-        "{} -b:v {kbit}k -maxrate {kbit}k -bufsize {kbit}k -g {} -force_key_frames expr:gte(t,n_forced) -bf 0 {sync} \
-         -bsf:v setts=ts=TS+{LEAD}/TB,dump_extra -c:a aac -b:a 160k -max_interleave_delta 1000000 -flush_packets 1 -f mpegts pipe:1",
+        "{} -b:v {kbit}k -maxrate {kbit}k -bufsize {kbit}k -g {} -force_key_frames expr:isnan(prev_forced_t)+gte(t,prev_forced_t+1) -bf 0 {sync} \
+         -bsf:v setts=ts=TS+{LEAD}/TB,dump_extra -c:a aac -b:a 160k -max_interleave_delta 1000000 -flush_packets 1 -thread_queue_size 512 -f mpegts pipe:1",
         if video.output.contains("-vf ") {
             video.output.replace("-vf ", &format!("-vf {zero},"))
         } else {
@@ -300,23 +361,42 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Chi
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // Sonst kommt ffmpeg zu spät dran, wenn das Spiel die CPU auslastet.
-        cmd.creation_flags(CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::ABOVE_NORMAL_PRIORITY_CLASS);
+        use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
+        // Mit der Grafikkarte braucht ffmpeg wenig CPU, käme neben einem Spiel aber zu spät dran.
+        // Rechnet die CPU selbst, nähme der Vorrang dem Spiel Bilder weg.
+        let priority = if video.encoder == Encoder::Cpu { NORMAL_PRIORITY_CLASS } else { ABOVE_NORMAL_PRIORITY_CLASS };
+        cmd.creation_flags(CREATE_NO_WINDOW | priority);
     }
     let child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     Ok((child, start))
 }
 
 /// Gibt jedes TS-Paket weiter, bis `sink` `false` liefert oder ffmpeg endet.
-pub fn read_packets(out: impl Read, mut sink: impl FnMut(&[u8; PACKET]) -> bool) -> io::Result<()> {
-    let mut out = BufReader::with_capacity(PACKET * 512, out);
-    let mut packet = [0; PACKET];
-    loop {
-        out.read_exact(&mut packet)?;
-        if !sink(&packet) {
+///
+/// Ein eigener Thread leert ffmpegs Ausgabe. Hält `sink` einmal auf, etwa an einer Sperre oder der Festplatte,
+/// bliebe ffmpeg sonst stehen, und im Clip fehlten Bilder. Höchstens rund 100 MB stauen sich so.
+pub fn read_packets(mut out: impl Read + Send + 'static, mut sink: impl FnMut(&[u8; PACKET]) -> bool) -> io::Result<()> {
+    let (send, receive) = std::sync::mpsc::sync_channel(4096);
+    let reader = std::thread::spawn(move || -> io::Result<()> {
+        let mut buffer = [0; PACKET * 128];
+        loop {
+            let n = out.read(&mut buffer)?;
+            if n == 0 || send.send(buffer[..n].to_vec()).is_err() {
+                return Ok(());
+            }
+        }
+    });
+    let mut rest = Vec::new();
+    for chunk in receive {
+        rest.extend(chunk);
+        let (packets, _) = rest.as_chunks::<PACKET>();
+        if !packets.iter().all(&mut sink) {
             return Ok(());
         }
+        rest.drain(..rest.len() / PACKET * PACKET);
     }
+    reader.join().unwrap_or(Ok(()))?;
+    Err(io::ErrorKind::UnexpectedEof.into())
 }
 
 #[cfg(test)]
@@ -341,6 +421,49 @@ mod tests {
         assert_eq!(kinds(Encoder::Auto)[..3], HARDWARE);
     }
 
+    /// Hält die Verarbeitung an, darf ffmpeg davon nichts merken.
+    #[test]
+    fn slow_sink_never_stops_reading() {
+        struct Source(u32, std::sync::mpsc::Sender<Instant>);
+        impl Read for Source {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0 > 200 {
+                    let _ = self.1.send(Instant::now());
+                    return Ok(0);
+                }
+                // Krumme Stücke, wie sie aus einer Leitung kommen
+                buffer[..PACKET / 2].fill(self.0 as u8);
+                Ok(PACKET / 2)
+            }
+        }
+        let (send, read_all) = std::sync::mpsc::channel();
+        let (start, mut packets) = (Instant::now(), 0);
+        let _ = read_packets(Source(0, send), |packet| {
+            packets += 1;
+            assert_eq!((packet[0], packet[PACKET - 1]), (packets * 2 - 1, packets * 2));
+            if packets == 1 {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            true
+        });
+        assert_eq!(packets, 100);
+        assert!(read_all.recv().unwrap() - start < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn suggestion_fits_monitor_and_speed() {
+        assert_eq!(suggest(1440, 240, |_| 400.0), (0, 120));
+        assert_eq!(suggest(1440, 143, |_| 400.0), (0, 72));
+        assert_eq!(suggest(1440, 144, |_| 400.0), (0, 72));
+        assert_eq!(suggest(1080, 165, |_| 400.0), (0, 55));
+        assert_eq!(suggest(1080, 59, |_| 400.0), (0, 60));
+        assert_eq!(suggest(1440, 120, |_| 100.0), (0, 60));
+        assert_eq!(suggest(1440, 60, |h| if h > 720 { 80.0 } else { 150.0 }), (720, 60));
+        assert_eq!(suggest(1080, 60, |_| 20.0), (720, 30));
+        assert_eq!(suggest(1080, 0, |_| 400.0), (0, 60));
+    }
+
     /// Nimmt wirklich auf, mit dem ffmpeg dieses Rechners. Das Bild steht zwischendurch zwei Sekunden still.
     #[test]
     fn records_picture_and_all_tracks_in_sync() {
@@ -356,11 +479,11 @@ mod tests {
                 encoder: Encoder::Cpu,
             };
             let (mut child, start) = spawn(&video, &settings, 180).unwrap();
-            let _hub = crate::audio::Hub::start(start, None, &Arc::new(Mutex::new(settings.clone())), child.stdin.take().unwrap());
+            let _hub = crate::audio::Hub::start(start, None, &Arc::new(Mutex::new(settings.clone())), &std::sync::mpsc::channel().0, child.stdin.take().unwrap());
             let mut ring = crate::ring::Ring::new(Duration::from_secs(60));
             let _ = read_packets(child.stdout.take().unwrap(), |packet| {
                 ring.push(packet);
-                start.elapsed() < Duration::from_secs(6)
+                start.elapsed().is_ok_and(|t| t < Duration::from_secs(6))
             });
             let _ = child.kill();
             let _ = child.wait();

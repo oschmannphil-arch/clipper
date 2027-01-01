@@ -4,9 +4,11 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use crate::moments::{Ear, OUTBURSTS, Report, outburst};
 use crate::settings::{Audio, Settings};
 
 pub const RATE: usize = 48_000;
@@ -113,7 +115,7 @@ impl Drop for Hub {
 
 impl Hub {
     /// `start` ist der Nullpunkt der Aufnahme, auf den sich auch die Zeitstempel der Bilder beziehen.
-    pub fn start(start: Instant, pid: Option<u32>, settings: &Arc<Mutex<Settings>>, pipe: ChildStdin) -> Hub {
+    pub fn start(start: SystemTime, pid: Option<u32>, settings: &Arc<Mutex<Settings>>, reports: &Sender<Report>, pipe: ChildStdin) -> Hub {
         let stop = Arc::new(AtomicBool::new(false));
         let queues = [Slot::Game, Slot::Mic, Slot::Discord].map(|slot| {
             let queue = Arc::new(Mutex::new(Queue::default()));
@@ -121,8 +123,8 @@ impl Hub {
             std::thread::spawn(move || run_slot(slot, pid, &settings, &queue_in, &stop));
             queue
         });
-        let (settings, stopped) = (settings.clone(), stop.clone());
-        std::thread::spawn(move || feed(pipe, start, &queues, &settings, &stopped));
+        let (settings, reports, stopped) = (settings.clone(), reports.clone(), stop.clone());
+        std::thread::spawn(move || feed(pipe, start, &queues, &settings, &reports, &stopped));
         Hub { stop }
     }
 }
@@ -131,17 +133,19 @@ impl Hub {
 /// ist damit zugleich die Uhrzeit, auch wenn ffmpeg eine Weile nichts abnimmt.
 fn feed(
     mut pipe: ChildStdin,
-    start: Instant,
+    start: SystemTime,
     queues: &[Arc<Mutex<Queue>>; 3],
     settings: &Mutex<Settings>,
+    reports: &Sender<Report>,
     stop: &AtomicBool,
 ) {
     if pipe.write_all(&wav_header()).is_err() {
         return;
     }
     let mut written = 0;
+    let mut ears = [0, 1, 2].map(Ear::new);
     while !stop.load(Ordering::Relaxed) {
-        let behind = (start.elapsed().as_secs_f64() * RATE as f64) as usize - written;
+        let behind = ((start.elapsed().unwrap_or_default().as_secs_f64() * RATE as f64) as usize).saturating_sub(written);
         if behind < RATE / 100 {
             std::thread::sleep(Duration::from_millis(10));
             continue;
@@ -152,7 +156,15 @@ fn feed(
             if behind > QUEUE_MAX { vec![[0.0; 2]; count] } else { queues[i].lock().unwrap().take(count, behind) }
         });
         written += count;
-        let audio = settings.lock().unwrap().audio.clone();
+        let (audio, listen) = {
+            let settings = settings.lock().unwrap();
+            (settings.audio.clone(), OUTBURSTS.map(|key| settings.auto.on.contains(key)))
+        };
+        for track in 0..3 {
+            if listen[track] && ears[track].listen(&tracks[track]) {
+                let _ = reports.send(outburst(track, Duration::from_secs_f64(behind as f64 / RATE as f64)));
+            }
+        }
         let samples = mix(tracks, [audio.game_volume, audio.mic_volume, audio.discord_volume]);
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         if pipe.write_all(&bytes).is_err() {

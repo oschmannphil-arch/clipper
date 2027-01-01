@@ -18,19 +18,43 @@ Der Installer ist nicht signiert. Zeigt Windows „Der Computer wurde durch Wind
 | F9 | letzte 60 Sekunden speichern |
 | Alt + F8 | Screenshot |
 | Alt + F9 | Aufnahme starten und beenden |
+| Alt + F6 | Stelle in der laufenden Aufnahme markieren |
+| Alt + F7 | letzten Clip auf unter 10 MB verkleinern und für Discord kopieren |
 
-Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Schließt oder
+In der Bibliothek wechseln die Pfeiltasten den Clip, F gibt einen Stern, und Entf löscht beim zweiten Druck. Strg + Klick
+und Umschalt + Klick wählen mehrere Clips aus. Clips lassen sich mit der Maus direkt in Discord oder einen Ordner ziehen.
+
+Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Dort legst du auch
+eine Taste fest, die den Puffer aus- und einschaltet, wie neue Clips heißen und welche Farben clipper hat. Schließt oder
 minimierst du das Fenster, läuft clipper ohne Oberfläche weiter und braucht weniger Arbeitsspeicher. Öffnen
-und beenden kannst du es dann über das Symbol im Infobereich.
+und beenden kannst du es dann über das Symbol im Infobereich. Startet ein Spiel, schließt sich das Fenster von selbst.
+Das lässt sich unter „Programm“ ausschalten.
 
 ## Gut zu wissen
 
 - Clips liegen in `Videos\Clips`, ein Ordner pro Spiel.
 - Spiele erkennt clipper am Installationsordner (Steam, Epic, Riot und andere) oder daran, dass sie den
   ganzen Bildschirm füllen. Fehlt eins, trag die Programmdatei unter „Eigene Spiele“ ein.
+- Unter „Spiele“ kann jedes Spiel eigene Werte für Auflösung, Bildrate, Qualität und Länge bekommen.
+- Auto-Clips speichern von allein, wenn etwas passiert. Welche Ereignisse zählen, schaltest du einzeln ein.
+  Counter-Strike 2, League of Legends und Rocket League melden Kills, Tore und Ähnliches über ihre offiziellen
+  Schnittstellen. clipper liest nie den Speicher eines Spiels. Für Counter-Strike 2 legt es eine Datei
+  `gamestate_integration_clipper.cfg` im Spielordner an, für Rocket League setzt es `PacketSendRate` in
+  `TAStatsAPI.ini` (Dokumente) und `DefaultStatsAPI.ini` (Spielordner). Schaltest du alles für das Spiel aus, nimmt es beides zurück.
+- Dota 2 meldet sich genauso wie Counter-Strike 2, aber nur mit der Startoption `-gamestateintegration` in Steam.
+- KovaaK's legt nach jedem Szenario eine Datei mit Start und Ende an. Daraus wird ein Clip vom ganzen Szenario, soweit es in den
+  Puffer passt. Dafür hält er in KovaaK's mindestens 75 Sekunden.
+- Overwatch, Marvel Rivals und VALORANT melden nichts. Dort sieht sich clipper aus dem Puffer ein Bild pro Sekunde an und
+  erkennt deine Kills daran, was das Spiel einblendet. In Marvel Rivals klappt das nur, wenn dort DOUBLE!, TRIPLE! und so weiter
+  steht. Zeigt das Spiel nach deinem Tod die Sicht des Gegners, kann auch mal ein fremder Kill einen Clip auslösen.
+- Beim ersten Öffnen misst clipper ein paar Sekunden, was der PC schafft, und schlägt passende Werte vor. Neben
+  einem Spiel misst es nie.
 - Getrennte Tonspuren für Spiel und Discord brauchen Windows 10 ab Version 2004.
-- Mit Speicherlimit löscht clipper die ältesten eigenen Clips endgültig. Favoriten und fremde Dateien bleiben und
+- Mit Speicherlimit löscht clipper eigene Clips endgültig, erst Auto-Clips, dann die ältesten. Favoriten und fremde Dateien bleiben und
   zählen nicht mit.
+- Im Editor machst du aus einem Clip ein Video im Hochformat (1080 × 1920) und zoomst an eine Stelle heran. Welcher Teil zu sehen
+  ist, legst du fest, indem du das Bild in der Vorschau verschiebst.
+- „Highlight-Video“ hängt deine Auto-Clips, alle Clips von heute oder die Favoriten aneinander, höchstens die neuesten 30.
 - „Link erstellen“ lädt den Clip zu litterbox.catbox.moe hoch. Dort kann ihn jeder mit dem Link ansehen,
   nach höchstens 3 Tagen ist er weg.
 - Gibt es eine neue Version, meldet clipper sie als Windows-Benachrichtigung und im Fenster. Das klappt nur,
@@ -55,13 +79,17 @@ Linux dient nur zum Entwickeln (X11, PulseAudio, `x11-utils`, `libwebkit2gtk-4.1
 - `src/sources.rs`, `src/games.rs`: Bildschirme, Fenster und Spielerkennung
 - `src/audio.rs`: mischt Spiel, Mikrofon und Discord
 - `src/ring.rs`: Puffer im Arbeitsspeicher
+- `src/reports.rs`, `src/moments.rs`: was Spiele melden und wie daraus Auto-Clips werden
 - `src/clips.rs`: Bibliothek und Speicherlimit
 - `src/edit.rs`, `src/share.rs`: Bearbeiten, Exportieren und Teilen
+- `src/text.rs`, `ui/en.js`: deutsche und englische Texte. `node tests/i18n.mjs` prüft, dass keiner fehlt
 - `src/overlay.rs`: Einblendung über dem Spiel, ein natives Windows-Fenster
 - `src/update.rs`: Updates über GitHub Releases
 - `tests/e2e.mjs`: bedient die installierte App auf einem Windows-Rechner
 
 ## Lizenzen
+
+Vergleichsbilder für Marvel Rivals: aus RivalsVidMaker (MIT, siehe `assets/rivals.txt`).
 
 Schrift: Bricolage Grotesque (SIL Open Font License, siehe `ui/font-LICENSE.txt`). Der Installer enthält
 [ffmpeg](https://ffmpeg.org) in der Fassung von [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) unter der

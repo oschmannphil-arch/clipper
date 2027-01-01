@@ -1,4 +1,5 @@
-Lade `clipper_…_x64-setup.exe` herunter und starte sie. ffmpeg ist schon dabei.
+Download and run `clipper_…_x64-setup.exe`. ffmpeg is included.
 
-Windows zeigt beim ersten Start eventuell „Der Computer wurde durch Windows geschützt“, weil der
-Installer nicht signiert ist. Klick dann auf „Weitere Informationen“ und „Trotzdem ausführen“.
+Windows may show “Windows protected your PC” on the first start because the installer isn't signed.
+Click “More info” and then “Run anyway”.
+

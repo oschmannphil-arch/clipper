@@ -1,8 +1,11 @@
 //! Kleine Einblendung über dem Spiel. Ein schlichtes Windows-Fenster statt WebView, damit im
 //! Hintergrund kein Browser läuft und die Meldung sofort da ist.
 
+/// Was ein Klick auf die Einblendung tut. Ohne geht jeder Klick hindurch, das Spiel behält die Maus.
+pub type OnClick = Option<Box<dyn FnOnce() + Send>>;
+
 #[cfg(not(windows))]
-pub fn show(message: &str) {
+pub fn show(message: &str, _on_click: OnClick) {
     crate::capture::log(&format!("Einblendung: {message}"));
 }
 
@@ -23,8 +26,11 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     use windows_sys::w;
 
+    use super::OnClick;
+
     const CLASS: *const u16 = w!("clipper-overlay");
     const MILLISECONDS: u32 = 2600;
+    const MILLISECONDS_CLICKABLE: u32 = 6000;
     // Farben als 0xBBGGRR
     const BACKGROUND: u32 = 0x382427;
     const GOLD: u32 = 0x45c1ff;
@@ -34,12 +40,13 @@ mod platform {
 
     thread_local! {
         static MESSAGE: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+        static ON_CLICK: RefCell<OnClick> = const { RefCell::new(None) };
     }
 
     /// Zeigt die Meldung kurz an. Eine neue ersetzt die alte.
-    pub fn show(message: &str) {
+    pub fn show(message: &str, on_click: OnClick) {
         let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
-        std::thread::spawn(move || unsafe { run(message) });
+        std::thread::spawn(move || unsafe { run(message, on_click) });
     }
 
     fn scaled(value: i32, dpi: u32) -> i32 {
@@ -80,6 +87,12 @@ mod platform {
                     EndPaint(window, &info);
                     0
                 }
+                WM_LBUTTONUP => {
+                    if let Some(action) = ON_CLICK.take() {
+                        action();
+                    }
+                    DestroyWindow(window) as LRESULT
+                }
                 WM_TIMER => DestroyWindow(window) as LRESULT,
                 WM_DESTROY => {
                     PostQuitMessage(0);
@@ -90,11 +103,12 @@ mod platform {
         }
     }
 
-    unsafe fn run(message: Vec<u16>) {
+    unsafe fn run(message: Vec<u16>, on_click: OnClick) {
         static REGISTER: Once = Once::new();
         unsafe {
             REGISTER.call_once(|| {
-                let class = WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: CLASS, ..std::mem::zeroed() };
+                let hand = LoadCursorW(null_mut(), IDC_HAND);
+                let class = WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: CLASS, hCursor: hand, ..std::mem::zeroed() };
                 RegisterClassW(&class);
             });
             // Auf dem Bildschirm, auf dem gerade gespielt wird.
@@ -104,8 +118,8 @@ mod platform {
             GetMonitorInfoW(monitor, &mut info);
             let screen = info.rcMonitor;
 
-            // Klicks gehen hindurch, das Spiel behält die Eingabe.
-            let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            let through = if on_click.is_some() { 0 } else { WS_EX_TRANSPARENT };
+            let style = WS_EX_LAYERED | through | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
             let window = CreateWindowExW(
                 style, CLASS, message.as_ptr(), WS_POPUP, screen.left, screen.top, 1, 1, null_mut(), null_mut(), null_mut(), null(),
             );
@@ -123,6 +137,8 @@ mod platform {
             ReleaseDC(window, dc);
             let (width, height, margin) = (text.right + scaled(39, dpi), scaled(50, dpi), scaled(24, dpi));
             MESSAGE.set(message);
+            let milliseconds = if on_click.is_some() { MILLISECONDS_CLICKABLE } else { MILLISECONDS };
+            ON_CLICK.set(on_click);
 
             // Die Meldung soll nicht selbst im Clip landen.
             SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
@@ -131,7 +147,7 @@ mod platform {
             DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const round).cast(), size_of_val(&round) as u32);
             let x = screen.right - width - margin;
             SetWindowPos(window, HWND_TOPMOST, x, screen.top + margin, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            SetTimer(window, 1, MILLISECONDS, None);
+            SetTimer(window, 1, milliseconds, None);
             let previous = CURRENT.swap(window as isize, Ordering::Relaxed);
             if previous != 0 {
                 PostMessageW(previous as HWND, WM_CLOSE, 0, 0);

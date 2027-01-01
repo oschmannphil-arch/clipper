@@ -1,6 +1,6 @@
 [package]
 name = "clipper"
-version = "1.0.9"
+version = "1.5.0"
 repository = "https://github.com/oschmannphil-arch/clipper"
 edition = "2024"
 
@@ -25,6 +25,8 @@ trash = "5.4.2"
 [target."cfg(windows)".dependencies]
 tauri-winrt-notification = "0.9.0"
 wasapi = "0.29"
+# Dieselbe Fassung wie in Tauri, sonst käme sie doppelt ins Programm.
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Ole", "Win32_UI_Shell_Common"] }
 windows-core = "0.101"
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
