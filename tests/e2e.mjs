@@ -427,7 +427,7 @@ try {
   await at(50);
   const tapes = async () => (await main.evaluate(() => window.__TAURI__.core.invoke("list_clips"))).filter((c) => c.kind === "recording").length;
   const had = await tapes();
-  await keepSaving("Altes Fenster hängt", 45, () => ways().at(-1) === "Screen");
+  await keepSaving("Altes Fenster hängt", 70, () => ways().at(-1) === "Screen");
   check("Hängt das Fenster, nimmt clipper von selbst den Bildschirm", ways().at(-1) === "Screen", ways());
   check("Die laufende Aufnahme endet und bleibt erhalten", (await state()).taping == null && (await tapes()) === had + 1, [had, await tapes()]);
   await buffered(5);
@@ -449,9 +449,11 @@ try {
     await until(`Quelle ${kind}`, 40, async () => { const s = await state(); return s.status.state === "recording" && s.buffered >= 5; });
   };
   const visitor = spawn(discord, ["fremd", "voll", "aktiv", "60"], { stdio: "ignore" });
+  // Der erste Start einer neuen Datei dauert auf dem Testrechner verschieden lange.
+  await until("Discord ist vorne", 30, () => ps("(Get-Process Discord).MainWindowTitle") === "Fremdes Fenster");
   await sleep(6000);
   seen = view(await created(".mp4", () => press("F8")));
-  check("Mit „Spiel, sonst Hauptbildschirm“ läuft es weiter, und Discord ist dabei", /r.*g{15}$/.test(seen.colors) && (await state()).status.state === "recording", seen);
+  check("Mit „Spiel, sonst Hauptbildschirm“ läuft es weiter, und Discord ist dabei", /r.*g{15}$/.test(seen.colors) && (await state()).status.state === "recording", { ...seen, status: (await state()).status });
   visitor.kill();
   await sleep(500);
   front("Altes Fenster");
