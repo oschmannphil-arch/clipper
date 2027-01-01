@@ -7,6 +7,10 @@ let tag = null;
 let playing = null;
 let shortcut = { keys: "F8", seconds: 30 };
 const chosen = new Set();
+/** Zuletzt einzeln ausgewählter Clip, von dort aus wählt Umschalt + Klick alle bis zum nächsten. */
+let anchor = null;
+/** Nur mit Entf zum Löschen vorgemerkt. Wer weitergeht, will ihn behalten. */
+let doomed = null;
 const cards = new Map();
 
 const time = (ms) => new Date(ms).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
@@ -108,7 +112,20 @@ function card(clip) {
     node.onmouseleave = stop;
   }
   lazy.observe(image);
-  const open = el("button", { className: "open", onclick: () => (chosen.size ? toggle(clip) : play(node.clip)) },
+  node.draggable = true;
+  let dragged = false;
+  node.onpointerdown = () => { dragged = false; };
+  node.ondragstart = (event) => {
+    event.preventDefault(); // Der Browser zöge nur die Adresse, clipper zieht die Datei.
+    dragged = true;
+    attempt("drag_clips", { ids: chosen.has(node.clip.id) ? [...chosen] : [node.clip.id] });
+  };
+  const open = el("button", { className: "open", onclick: (event) => {
+    if (dragged && event.detail) return; // auf demselben Clip wieder losgelassen, nicht Enter
+    if (event.shiftKey) chooseUpTo(node.clip);
+    else if (event.ctrlKey || chosen.size) toggle(node.clip);
+    else play(node.clip);
+  } },
     frame,
     el("span", { className: "name" }),
     el("span", { className: "meta" }));
@@ -158,9 +175,11 @@ function draw(fresh) {
     groups.get(group).push(node);
   }
   const ordered = [...groups];
+  const focused = $("groups").contains(document.activeElement) ? document.activeElement : null;
   if (sort === "game") ordered.sort(([a], [b]) => a.localeCompare(b, locale));
   $("groups").replaceChildren(...ordered.map(([name, nodes]) =>
     el("section", {}, name ? el("h2", {}, name) : null, el("div", { className: "grid" }, ...nodes))));
+  if (focused?.isConnected) focused.focus({ preventScroll: true });
 
   $("empty").hidden = visible.length > 0;
   const [title, hint] = clips.length
@@ -171,6 +190,8 @@ function draw(fresh) {
 
   $("selection").hidden = chosen.size === 0;
   $("selection-count").textContent = t`${chosen.size} ausgewählt`;
+  $("selection-star").textContent = t(picked().every((c) => c.favorite) ? "Favorit entfernen" : "Favorit");
+  $("known-tags").replaceChildren(...tags.map((value) => el("option", { value })));
   document.body.classList.toggle("selecting", chosen.size > 0);
 }
 
@@ -190,20 +211,54 @@ export async function refresh(fresh) {
 
 /* Auswahl */
 
+const picked = () => clips.filter((c) => chosen.has(c.id));
+/** Alle Clips in der Reihenfolge, in der sie gerade zu sehen sind. */
+const shown = () => [...document.querySelectorAll(".clip")].map((node) => node.clip);
+
 function toggle(clip) {
   if (!chosen.delete(clip.id)) chosen.add(clip.id);
+  anchor = clip.id;
+  doomed = null;
   draw();
 }
+function chooseUpTo(clip) {
+  const ids = shown().map((c) => c.id);
+  const end = ids.indexOf(clip.id);
+  const start = ids.indexOf(anchor);
+  for (const id of start < 0 ? [clip.id] : ids.slice(Math.min(start, end), Math.max(start, end) + 1)) chosen.add(id);
+  if (start < 0) anchor = clip.id;
+  draw();
+}
+const describeChosen = (part) => queue(async () => {
+  const before = picked();
+  await attempt("describe_clips", { changes: before.map((clip) => ({ id: clip.id, favorite: clip.favorite, tags: clip.tags, ...part(clip, before) })) });
+  await refresh();
+});
+const starChosen = () => describeChosen((_, all) => ({ favorite: !all.every((c) => c.favorite) }));
+$("selection-star").onclick = starChosen;
+$("selection-tag").onkeydown = ({ key }) => {
+  const names = tagsIn($("selection-tag").value);
+  if (key !== "Enter" || !names.length) return;
+  $("selection-tag").value = "";
+  // Haben ihn schon alle, nimmt dieselbe Eingabe ihn wieder weg.
+  const all = picked().every((c) => names.every((name) => c.tags.includes(name)));
+  describeChosen(({ tags }) => ({ tags: all ? tags.filter((name) => !names.includes(name)) : [...tags, ...names] }));
+  toast(all ? t`Tag entfernt: ${names.join(", ")}` : t`Tag vergeben: ${names.join(", ")}`);
+};
 $("selection-clear").onclick = () => { chosen.clear(); draw(); };
 $("merge").onclick = () => {
   // Reihenfolge nach Aufnahmezeit, im Editor lässt sie sich ändern.
-  const picked = clips.filter((c) => chosen.has(c.id) && c.kind !== "screenshot").reverse();
-  if (!picked.length) return toast(t("Wähle mindestens ein Video aus."));
+  const videos = picked().filter((c) => c.kind !== "screenshot").reverse();
+  if (!videos.length) return toast(t("Wähle mindestens ein Video aus."));
   chosen.clear();
   draw();
-  edit(picked, picked.length > 1 ? t("Zusammenschnitt") : t`${nameOf(picked[0])} bearbeitet`);
+  edit(videos, videos.length > 1 ? t("Zusammenschnitt") : t`${nameOf(videos[0])} bearbeitet`);
 };
-confirmTwice($("selection-delete"), async () => { await attempt("delete_clips", { ids: [...chosen] }); refresh(); });
+confirmTwice($("selection-delete"), async () => {
+  await saving;
+  await attempt("delete_clips", { ids: [...chosen] });
+  refresh();
+});
 
 /* Highlight-Video */
 
@@ -276,6 +331,7 @@ function play(clip) {
   playing = { ...clip };
   const src = convertFileSrc(clip.path);
   const video = clip.kind !== "screenshot";
+  $("player-media").querySelectorAll("video").forEach(unload);
   $("player-media").replaceChildren(video
     ? el("video", { controls: true, autoplay: true, src, onerror: playAsBlob })
     : el("img", { src, alt: nameOf(clip) }));
@@ -283,29 +339,33 @@ function play(clip) {
   $("player-tags").value = clip.tags.join(", ");
   drawStar($("player-star"), clip.favorite);
   for (const id of ["player-edit", "player-small"]) $(id).hidden = !video;
-  $("player").showModal();
+  if (!$("player").open) $("player").showModal();
+  $("player-media").firstChild.focus(); // damit die Leertaste anhält
 }
 
 $("player").onclose = () => {
   $("player-media").querySelectorAll("video").forEach(unload);
   $("player-media").replaceChildren();
+  cards.get(playing.id)?.querySelector(".open").focus();
   refresh();
 };
 $("player-close").onclick = () => $("player").close();
 
 let saving = Promise.resolve();
 /** Speichert Änderungen an Clips nacheinander. Sonst schreibt ein schneller Klick den Stand von vorher zurück. */
+const queue = (run) => saving = saving.then(run, run);
 function save(change, clip = playing) {
   const update = () => Object.assign(clip, clips.find((c) => c.id === clip.id));
-  const run = async () => {
+  return queue(async () => {
     update();
     await change(clip);
     await refresh();
     update();
-  };
-  return saving = saving.then(run, run);
+  });
 }
-const star = (clip) => attempt("describe_clip", { id: clip.id, favorite: !clip.favorite, tags: clip.tags });
+const describe = ({ id, favorite, tags }, part) => attempt("describe_clips", { changes: [{ id, favorite, tags, ...part }] });
+const star = (clip) => describe(clip, { favorite: !clip.favorite });
+const tagsIn = (text) => text.split(",").map((name) => name.trim()).filter(Boolean);
 $("player-star").onclick = async () => {
   await save(star);
   drawStar($("player-star"), playing.favorite);
@@ -316,8 +376,8 @@ $("player-title").onchange = async () => {
   $("player-title").value = playing.title;
 };
 $("player-tags").onchange = () => {
-  const tags = $("player-tags").value.split(",").map((name) => name.trim()).filter(Boolean);
-  save((clip) => attempt("describe_clip", { id: clip.id, favorite: clip.favorite, tags }));
+  const tags = tagsIn($("player-tags").value);
+  save((clip) => describe(clip, { tags }));
 };
 for (const id of ["player-title", "player-tags"]) $(id).onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };
 
@@ -365,6 +425,85 @@ $("link-start").onclick = async () => {
     invoke("upload_clip", { id: playing.id, hours: Number($("link-hours").value) }));
   if (link) toast(t`Link kopiert: ${link}`);
 };
+
+/* Tasten */
+
+/** Stelle des Clips, der zuletzt dran war. Dort geht es weiter, auch wenn er gelöscht ist. */
+let place = 0;
+const openers = () => [...document.querySelectorAll(".clip .open")];
+$("groups").addEventListener("focusin", ({ target }) => {
+  place = openers().indexOf(target.closest(".clip").querySelector(".open"));
+});
+
+function neighbour(key) {
+  const all = openers();
+  const at = all.indexOf(document.activeElement);
+  if (at < 0) return all[Math.min(place, all.length - 1)];
+  if (key === "ArrowLeft") return all[at - 1];
+  if (key === "ArrowRight") return all[at + 1];
+  const { top, left } = all[at].getBoundingClientRect();
+  const others = key === "ArrowDown" ? all.slice(at + 1) : all.slice(0, at).reverse();
+  const row = others.find((o) => o.getBoundingClientRect().top !== top)?.getBoundingClientRect().top;
+  const away = (o) => Math.abs(o.getBoundingClientRect().left - left);
+  return others.filter((o) => o.getBoundingClientRect().top === row).sort((a, b) => away(a) - away(b))[0];
+}
+
+async function step(by) {
+  await saving;
+  const all = shown();
+  const at = all.findIndex((c) => c.id === playing.id);
+  // Passt der Clip nicht mehr zum Filter, steht an seiner Stelle schon der nächste.
+  const next = all[at < 0 ? place + Math.min(by, 0) : at + by];
+  if (!next) return;
+  place = all.indexOf(next);
+  play(next);
+}
+
+addEventListener("keydown", (event) => {
+  const { target, repeat, ctrlKey, shiftKey } = event;
+  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  const open = document.querySelector("dialog[open]");
+  const typing = target.matches?.("select, textarea, input:not([type=checkbox])");
+  // Im Vollbild spulen die Pfeile wie bei jedem Video.
+  if (document.fullscreenElement || typing || event.altKey || event.metaKey || document.body.dataset.view !== "library" || (open && open !== $("player"))) return;
+  const arrow = key.startsWith("Arrow");
+  const press = (id) => { $(id).focus(); $(id).click(); };
+  if (ctrlKey) {
+    if (open || key !== "a") return;
+    for (const clip of shown()) chosen.add(clip.id);
+    draw();
+  } else if (open) {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[key];
+    const video = $("player-media").querySelector("video");
+    if (by && shiftKey && video) video.currentTime += 5 * by;
+    else if (by && !shiftKey) step(by);
+    else if (key === "f" && !repeat) $("player-star").click();
+    else if (key === "Delete" && !repeat) press("player-delete");
+    else return;
+  } else if (arrow) {
+    if (chosen.size === 1 && chosen.delete(doomed)) {
+      draw();
+      openers()[place]?.focus();
+    }
+    neighbour(key)?.focus();
+  } else if (key === "Escape" && chosen.size) {
+    chosen.clear();
+    draw();
+  } else if ((key === "f" || key === "Delete") && !repeat) {
+    const clip = document.activeElement.closest(".clip")?.clip;
+    if (key === "f") {
+      if (chosen.size) starChosen();
+      else if (clip) save(star, clip);
+      return;
+    }
+    if (!chosen.size && clip) {
+      toggle(clip);
+      doomed = clip.id;
+    }
+    if (chosen.size) press("selection-delete");
+  } else return;
+  event.preventDefault();
+});
 
 $("search").oninput = () => draw();
 $("sort").onchange = () => draw();

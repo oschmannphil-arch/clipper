@@ -155,9 +155,13 @@ pub fn games(dir: &Path) -> Vec<String> {
     games.into_iter().collect()
 }
 
+fn gone() -> String {
+    t("Diesen Clip gibt es nicht mehr.", "This clip no longer exists.").into()
+}
+
 /// Löst eine Kennung aus der Oberfläche auf, ohne aus dem Clip-Ordner auszubrechen.
 pub fn find(dir: &Path, id: &str) -> Result<Clip, String> {
-    list(dir).into_iter().find(|c| c.id == id).ok_or(t("Diesen Clip gibt es nicht mehr.", "This clip no longer exists.").into())
+    list(dir).into_iter().find(|c| c.id == id).ok_or_else(gone)
 }
 
 /// Macht aus beliebigem Text einen Dateinamen, den Windows annimmt.
@@ -171,6 +175,13 @@ pub fn safe_name(name: &str) -> String {
     let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
         || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
     if device { format!("{clean}_") } else { clean.to_string() }
+}
+
+/// Name für einen neuen Clip nach dem Muster aus den Einstellungen.
+pub fn title(pattern: &str, game: Option<&str>) -> String {
+    let now = chrono::Local::now();
+    let dated = pattern.replace("{date}", &now.format("%Y-%m-%d").to_string()).replace("{time}", &now.format("%H-%M-%S").to_string());
+    safe_name(&dated.replace("{game}", game.unwrap_or(DESKTOP)))
 }
 
 /// Freier Dateiname, hängt bei Bedarf eine Nummer an.
@@ -296,15 +307,29 @@ pub fn rename(dir: &Path, id: &str, title: &str) -> Result<String, String> {
     })?
 }
 
-pub fn describe(dir: &Path, id: &str, favorite: bool, tags: Vec<String>) -> Result<(), String> {
-    let clip = find(dir, id)?;
-    let mut clean: Vec<String> = tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
-    clean.sort();
-    clean.dedup();
+#[derive(Deserialize)]
+pub struct Description {
+    id: String,
+    favorite: bool,
+    tags: Vec<String>,
+}
+
+/// Ändert alle auf einmal oder, wenn ein Clip fehlt, keinen.
+pub fn describe(dir: &Path, changes: Vec<Description>) -> Result<(), String> {
+    let kinds: BTreeMap<String, Kind> = list(dir).into_iter().map(|c| (c.id, c.kind)).collect();
+    if changes.iter().any(|c| !kinds.contains_key(&c.id)) {
+        return Err(gone());
+    }
     change_index(dir, |index| {
-        let meta = index.entry(id.to_string()).or_insert(Meta { kind: clip.kind, ..Meta::default() });
-        meta.favorite = favorite;
-        meta.tags = clean;
+        for Description { id, favorite, tags } in changes {
+            let mut clean: Vec<String> = tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+            clean.sort();
+            clean.dedup();
+            let kind = kinds[&id];
+            let meta = index.entry(id).or_insert(Meta { kind, ..Meta::default() });
+            meta.favorite = favorite;
+            meta.tags = clean;
+        }
     })
 }
 
@@ -402,9 +427,9 @@ pub fn write_clip(ts: &[Chunk], sound: Sound, out: &Path) -> Result<(), String> 
 }
 
 /// Wandelt eine fertige Aufnahme um. Die Rohdatei verschwindet erst, wenn das geklappt hat.
-pub fn add_tape(dir: &Path, tape: &Path, game: Option<&str>, marks: Vec<f64>) -> Result<String, String> {
+pub fn add_tape(dir: &Path, tape: &Path, game: Option<&str>, title: Option<&str>, marks: Vec<f64>) -> Result<String, String> {
     let meta = Meta { kind: Kind::Recording, own: true, marks, ..Meta::default() };
-    let id = add_as(dir, game, None, meta, |out| {
+    let id = add_as(dir, game, title, meta, |out| {
         let status = remux(tape.as_os_str(), Sound::All, out).status().map_err(|e| e.to_string())?;
         status.success().then_some(()).ok_or_else(write_failed)
     })?;
@@ -417,7 +442,7 @@ pub fn rescue_tapes(dir: &Path) {
     for entry in std::fs::read_dir(dir.join(TAPES)).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.to_string_lossy().ends_with(crate::recorder::TAPE_SUFFIX) {
-            match add_tape(dir, &path, None, Vec::new()) {
+            match add_tape(dir, &path, None, None, Vec::new()) {
                 Ok(id) => log(&format!("Aufnahme gerettet: {id}")),
                 Err(e) => log(&format!("Aufnahme {} nicht gerettet: {e}", path.display())),
             }
@@ -493,6 +518,10 @@ mod tests {
         }
     }
 
+    fn mark(dir: &Path, id: &str, favorite: bool, tags: &[&str]) -> Result<(), String> {
+        describe(dir, vec![Description { id: id.into(), favorite, tags: tags.iter().map(|t| t.to_string()).collect() }])
+    }
+
     fn ids(dir: &Path) -> Vec<String> {
         list(dir).into_iter().map(|c| c.id).collect()
     }
@@ -508,7 +537,7 @@ mod tests {
         assert_eq!(a, "Doom Eternal/Sieg.mp4");
         assert_eq!(t.clip("Doom: Eternal", "Sieg", 1, 5), "Doom Eternal/Sieg (2).mp4");
 
-        describe(dir, &a, true, vec![" gut ".into(), "gut".into(), "".into()]).unwrap();
+        mark(dir, &a, true, &[" gut ", "gut", ""]).unwrap();
         let b = rename(dir, &a, "../../Flucht?").unwrap();
         assert_eq!(b, "Doom Eternal/Flucht.mp4");
         let clip = find(dir, &b).unwrap();
@@ -539,8 +568,8 @@ mod tests {
         t.clip("A", "getastet", 100, 9 * 86_400);
         auto("alt", 7);
         auto("jung", 6);
-        describe(dir, &auto("favorit", 8), true, vec![]).unwrap();
-        describe(dir, &auto("getaggt", 8), false, vec!["gut".into()]).unwrap();
+        mark(dir, &auto("favorit", 8), true, &[]).unwrap();
+        mark(dir, &auto("getaggt", 8), false, &["gut"]).unwrap();
         let named = rename(dir, &auto("benannt", 8), "Mein Ass").unwrap();
         assert!(list(dir).iter().all(|c| c.auto != (c.id == named || c.title == "getastet")));
         // Ohne lesbare Bibliothek ist nichts als Auto-Clip bekannt, und nichts darf sie überschreiben.
@@ -548,7 +577,7 @@ mod tests {
         std::fs::rename(&index, &aside).unwrap();
         std::fs::create_dir(&index).unwrap();
         assert_eq!(expire(dir, 7), 0);
-        assert!(describe(dir, &named, true, vec![]).is_err());
+        assert!(mark(dir, &named, true, &[]).is_err());
         std::fs::remove_dir(&index).unwrap();
         std::fs::rename(&aside, &index).unwrap();
 
@@ -566,7 +595,7 @@ mod tests {
         let t = Temp::new("limit");
         let dir = &t.0;
         let old_favorite = t.clip("A", "favorit", 100, 500);
-        describe(dir, &old_favorite, true, vec![]).unwrap();
+        mark(dir, &old_favorite, true, &[]).unwrap();
         t.clip("A", "alt", 100, 400);
         std::fs::write(dir.join("A/urlaub.mp4"), vec![0; 100]).unwrap();
         let file = File::options().write(true).open(dir.join("A/urlaub.mp4")).unwrap();
@@ -582,7 +611,23 @@ mod tests {
     }
 
     #[test]
+    fn describes_all_or_none() {
+        let t = Temp::new("mehrere");
+        let dir = &t.0;
+        let (a, b) = (t.clip("A", "eins", 1, 2), t.clip("B", "zwei", 1, 1));
+        let both = |second: &str| [&a, second].map(|id| Description { id: id.into(), favorite: true, tags: vec!["gut".into()] }).into();
+        assert!(describe(dir, both("B/weg.mp4")).is_err());
+        assert!(list(dir).iter().all(|c| !c.favorite));
+        describe(dir, both(&b)).unwrap();
+        assert!(list(dir).iter().all(|c| c.favorite && c.tags == ["gut"]));
+    }
+
+    #[test]
     fn names() {
+        let like = |pattern: &str, game| title(pattern, game).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
+        assert_eq!(like("{game} {date} {time}", None), "Desktop 0000-00-00 00-00-00");
+        assert_eq!(like("{date}/{game}: {was}", Some("A{date}?")), "0000-00-00 A{date} {was}");
+        assert_eq!(like("::", None), "");
         assert_eq!(safe_name("  a/b:c*  "), "a b c");
         assert_eq!(safe_name("con"), "con_");
         assert_eq!(safe_name("LPT1.txt"), "LPT1.txt_");

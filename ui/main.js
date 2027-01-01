@@ -94,6 +94,8 @@ function draw() {
 async function refreshState() {
   view = await invoke("state");
   settings.update(view);
+  const { theme, accent } = view.settings;
+  if (localStorage.theme !== theme || localStorage.accent !== accent) applyTheme(theme, accent);
   draw();
   measureOnce();
 }

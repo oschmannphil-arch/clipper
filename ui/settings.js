@@ -132,6 +132,35 @@ function shortcutRows(s) {
   return rows;
 }
 
+/* Gespeichert sind die englischen Platzhalter, damit die Namen beim Umstellen der Sprache gleich bleiben. */
+const parts = [["{game}", t("{Spiel}")], ["{date}", t("{Datum}")], ["{time}", t("{Uhrzeit}")]];
+function nameRow(s) {
+  const input = el("input", { id: "clip-name", ariaLabel: t("Namen neuer Clips"),
+    value: parts.reduce((text, [key, name]) => text.replaceAll(key, name), s.clip_name),
+    onchange: () => change({ clip_name: parts.reduce((text, [key, name]) => text.replaceAll(name, key), input.value) }) });
+  const insert = (name) => {
+    input.setRangeText(name, input.selectionStart, input.selectionEnd, "end");
+    input.onchange();
+  };
+  return row(t("Namen neuer Clips"), el("div", { className: "stack" }, input,
+    el("div", { className: "pair" }, ...parts.map(([, name]) => el("button", { onclick: () => insert(name) }, name.slice(1, -1))))),
+    t`Der nächste hieße „${view.next_name}“. Auto-Clips heißen weiter nach dem, was passiert ist.`);
+}
+
+const colours = [["", "#ffc145", t("Gold")], ["#6ea8ff", "#6ea8ff", t("Blau")], ["#5ed39a", "#5ed39a", t("Grün")],
+  ["#ff7d6b", "#ff7d6b", t("Rot")], ["#ff8ad1", "#ff8ad1", "Pink"], ["#b49bff", "#b49bff", t("Violett")]];
+function colourRow({ accent }) {
+  return row(t("Farbe"), el("div", { className: "pair" },
+    ...colours.map(([value, colour, name]) => {
+      const button = el("button", { className: "swatch", title: name, ariaLabel: name, onclick: () => change({ accent: value }) });
+      button.style.background = colour;
+      button.setAttribute("aria-pressed", value === accent);
+      return button;
+    }),
+    el("label", { className: "inline" }, t("Eigene"), el("input", {
+      type: "color", value: accent || "#ffc145", ariaLabel: t("Eigene Farbe"), onchange: (e) => change({ accent: e.target.value }) }))));
+}
+
 const estimate = (seconds) => megabytes((view.kbit * 1000 * seconds) / 8);
 
 function bufferRow(s) {
@@ -291,9 +320,13 @@ function draw() {
       optionalKey(t("Aufnahme starten und beenden"), s.record_key, (record_key) => change({ record_key })),
       optionalKey(t("Stelle in der Aufnahme markieren"), s.mark_key, (mark_key) => change({ mark_key }), {},
         t("Den Marker siehst du später im Editor und springst mit einem Klick hin.")),
+      optionalKey(t("Puffer ein- und ausschalten"), s.pause_key, (pause_key) => change({ pause_key }), {},
+        t("Ist er aus, lässt sich nichts speichern. Nach einem Neustart läuft er wieder.")),
       optionalKey(t("Screenshot"), s.screenshot_key, (screenshot_key) => change({ screenshot_key })),
       optionalKey(t("Letzten Clip für Discord kopieren"), s.share_key, (share_key) => change({ share_key }), {},
-        t("Verkleinert ihn auf unter 10 MB und legt ihn in die Zwischenablage."))),
+        t("Verkleinert ihn auf unter 10 MB und legt ihn in die Zwischenablage.")),
+      row(t("In der Bibliothek"), null,
+        t("Pfeiltasten wechseln den Clip, F gibt einen Stern, Entf löscht beim zweiten Druck. Strg + Klick und Umschalt + Klick wählen mehrere aus, Strg + A alle. Im geöffneten Clip spult Umschalt + Pfeil 5 Sekunden."))),
     section(t("Ton"),
       toggle(t("Nur das Spiel aufnehmen"), a.game_only, (game_only) => changeAudio({ game_only }), t("Musik und Browser bleiben draußen, solange ein Spiel läuft. Discord hat eine eigene Spur.")),
       toggle(t("Getrennte Tonspuren"), a.separate, (separate) => changeAudio({ separate }), t("Spiel, Mikrofon und Discord lassen sich dann beim Bearbeiten einzeln regeln.")),
@@ -316,6 +349,7 @@ function draw() {
       row(t("Clip-Ordner"), el("div", { className: "pair" },
         el("button", { className: "quiet", onclick: () => attempt("open_folder") }, t("Öffnen")),
         el("button", { onclick: async () => { const dir = await attempt("pick_folder"); if (dir) change({ dir }); } }, t("Ändern"))), s.dir),
+      nameRow(s),
       row(t("Höchstens belegen"), el("label", { className: "inline" }, el("input", {
         type: "number", min: 0, max: 100000, value: s.limit_gb, ariaLabel: t("Speicherlimit in GB"),
         onchange: (e) => change({ limit_gb: Math.max(0, Math.round(Number(e.target.value)) || 0) }),
@@ -327,6 +361,8 @@ function draw() {
         await change({ language });
         if (view.settings.language === language) location.reload();
       }),
+      choice(t("Design"), [["dusk", t("Dämmerung")], ["light", t("Hell")], ["black", t("Schwarz")]], s.theme, (theme) => change({ theme })),
+      colourRow(s),
       toggle(t("Mit Windows starten"), s.autostart, (autostart) => change({ autostart }), t("Startet unsichtbar im Infobereich.")),
       toggle(t("Fenster beim Spielstart schließen"), s.close_in_game, (close_in_game) => change({ close_in_game }),
         t("Spart beim Spielen Arbeitsspeicher. Tasten und Auto-Clips laufen weiter. Bearbeitest du gerade einen Clip, bleibt es offen.")),

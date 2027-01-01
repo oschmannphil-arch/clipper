@@ -29,7 +29,7 @@ async function until(what, seconds, test) {
 
 // Der Lauf startet in PowerShell 7, und dessen Modulpfad verträgt die alte PowerShell nicht.
 const ps = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8", env: { ...env, PSModulePath: undefined } }).trim();
-const codes = { Alt: 0x12, F6: 0x75, F7: 0x76, F8: 0x77, F9: 0x78 };
+const codes = { Alt: 0x12, F5: 0x74, F6: 0x75, F7: 0x76, F8: 0x77, F9: 0x78 };
 function press(...keys) {
   return pressAnd("", ...keys);
 }
@@ -41,9 +41,11 @@ function pressAnd(after, ...keys) {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, int[] r);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint f);
     [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.UIntPtr e);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr w, System.Text.StringBuilder s, int n);'; ${events.join("; ")}; ${after}`);
 }
+const overlayText = `$t = New-Object Text.StringBuilder 200; foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { [void][Win.K]::GetWindowText($w, $t, 200); break }; Start-Sleep -Milliseconds 30 }; $t.ToString()`;
 const running = (name) => Number(ps(`@(Get-Process ${name} -ErrorAction Ignore).Count`));
 // Nur die WebView-Prozesse von clipper, andere Programme benutzen denselben Namen.
 const browsers = () => Number(ps("@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object CommandLine -Match 'dev.clipper.desktop').Count"));
@@ -239,7 +241,7 @@ try {
 
   let shown;
   let file = await created(".mp4", () => {
-    shown = pressAnd(`$t = New-Object Text.StringBuilder 200; foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { [void][Win.K]::GetWindowText($w, $t, 200); break }; Start-Sleep -Milliseconds 30 }; $t.ToString()`, "F8");
+    shown = pressAnd(overlayText, "F8");
   });
   let info = probe(file);
   check("F8 speichert 10 s in 720p mit vier Tonspuren", info.seconds >= 9 && info.seconds < 13 && info.height === 720 && info.audio === 4 && info.audible > info.seconds - 1 && !info.errors, info);
@@ -608,6 +610,100 @@ try {
   check("Highlight-Video mit einem Klick", moments.length === 7 && Math.abs(info.seconds - expected) < 1.5 && !info.errors, { ...info, clips: moments.length, erwartet: expected });
   await until("wieder in der Bibliothek", 10, () => main.isVisible("#library"));
 
+  // ---------- Mehrere Clips, Ziehen, Tasten, Namen und Design ----------
+  const trio = path.join(clips, "Ziehen");
+  fs.mkdirSync(trio);
+  ["A", "B", "C"].forEach((name, i) => {
+    fs.copyFileSync(renamed, path.join(trio, `${name}.mp4`));
+    fs.utimesSync(path.join(trio, `${name}.mp4`), 1.7e9 + i, 1.7e9 + i);
+  });
+  await show();
+  await main.fill("#search", "ziehen");
+  await until("drei Kacheln", 10, async () => (await main.locator(".clip").count()) === 3);
+  const card = (n) => main.locator(".clip .open").nth(n);
+  await card(0).click({ modifiers: ["Control"] });
+  await card(1).click({ modifiers: ["Shift"] });
+  await main.fill("#selection-tag", "boss");
+  await main.press("#selection-tag", "Enter");
+  await main.click("#selection-star");
+  const notes = () => { const m = JSON.parse(fs.readFileSync(path.join(clips, ".clipper.json"), "utf8")); return ["A", "B", "C"].map((n) => `${m[`Ziehen/${n}.mp4`]?.favorite ?? false} ${m[`Ziehen/${n}.mp4`]?.tags ?? ""}`).join(", "); };
+  await until("Tag und Stern", 10, () => notes() === "false , true boss, true boss").catch(() => {});
+  check("Tag und Stern für zwei Clips auf einmal", notes() === "false , true boss, true boss", notes());
+
+  // Discord ist wie Edge ein Chromium. Was hier als Datei ankommt, kommt auch dort an.
+  const place = (x, y, width, height, top) => pressAnd(`[void][Win.K]::SetWindowPos((Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').MainWindowHandle, [IntPtr](${top ? -1 : -2}), ${x}, ${y}, ${width}, ${height}, 0)`);
+  place(0, 0, 820, 600, true);
+  const edge = await chromium.launch({ channel: "msedge", headless: false, args: ["--window-position=500,0", "--window-size=524,600", "--do-not-de-elevate"] });
+  const chat = await edge.newPage({ viewport: null });
+  await chat.setContent(`<body style="height:100vh;margin:0"><script>
+    window.got = [];
+    document.ondragover = (e) => e.preventDefault();
+    document.ondrop = async (e) => { e.preventDefault(); for (const f of [...e.dataTransfer.files]) got.push(f.name + " " + (await f.arrayBuffer()).byteLength); };
+  </script>`);
+  const dragOut = async (n, count) => {
+    const origin = await main.evaluate(async () => ({ ...(await window.__TAURI__.window.getCurrentWindow().innerPosition()), scale: devicePixelRatio }));
+    const box = await card(n).boundingBox();
+    const [x, y] = [origin.x + (box.x + 60) * origin.scale, origin.y + (box.y + 50) * origin.scale].map(Math.round);
+    const steps = Array.from({ length: 20 }, (_, i) => `@(${Math.round(x + ((920 - x) * (i + 1)) / 20)}, ${Math.round(y + ((350 - y) * (i + 1)) / 20)})`);
+    await chat.evaluate(() => { window.got = []; });
+    pressAnd(`[void][Win.K]::SetCursorPos(${x}, ${y}); Start-Sleep -Milliseconds 300; [Win.K]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200;
+      foreach ($p in ${steps.join(", ")}) { [void][Win.K]::SetCursorPos($p[0], $p[1]); [Win.K]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 50 };
+      Start-Sleep -Milliseconds 700; [Win.K]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)`);
+    await until("gezogene Dateien", 10, () => chat.evaluate((count) => window.got.length === count, count)).catch(() => {});
+    return (await chat.evaluate(() => window.got)).sort().join(", ");
+  };
+  const size = fs.statSync(renamed).size;
+  const both = await dragOut(0, 2);
+  ps("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = New-Object Drawing.Bitmap 1024, 768; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save(\"$PWD\\bericht\\ziehen.png\")");
+  check("Zwei ausgewählte Clips in ein anderes Programm gezogen", both === `B.mp4 ${size}, C.mp4 ${size}`, both);
+  const single = await dragOut(2, 1);
+  check("Ein anderer Clip kommt allein an", single === `A.mp4 ${size}`, single);
+  check("Ziehen lässt Originale und Auswahl in Ruhe", fs.readdirSync(trio).length === 3 && (await main.locator(".clip.chosen").count()) === 2 && !(await main.isVisible("#player")));
+  await edge.close();
+  place(60, 20, 1080, 700, false);
+
+  await main.click("#selection-clear");
+  await card(0).focus();
+  await main.keyboard.press("ArrowRight");
+  await main.keyboard.press("ArrowLeft");
+  await main.keyboard.press("Delete");
+  await sleep(300);
+  const asked = fs.readdirSync(trio).length;
+  await main.keyboard.press("Delete");
+  await until("gelöscht", 10, () => fs.readdirSync(trio).length === 2);
+  check("Entf löscht erst beim zweiten Druck", asked === 3 && !fs.existsSync(path.join(trio, "C.mp4")), fs.readdirSync(trio));
+  await main.fill("#search", "");
+  fs.rmSync(trio, { recursive: true, maxRetries: 10, retryDelay: 200 });
+
+  await settings();
+  await main.click('.tab:text-is("Tasten")');
+  await row("Puffer ein- und ausschalten").locator(".key").click();
+  await main.keyboard.press("Alt+F5");
+  await until("Taste für den Puffer", 10, async () => (await state()).settings.pause_key === "Alt+F5");
+  const off = pressAnd(overlayText, "Alt", "F5");
+  await until("Puffer aus", 15, () => running("ffmpeg") === 0);
+  await sleep(6000); // bis die Einblendung weg ist
+  const on = pressAnd(overlayText, "Alt", "F5");
+  await until("Puffer wieder an", 60, async () => (await state()).status.state === "recording");
+  check("Taste schaltet den Puffer aus und an", off.startsWith("Puffer ist aus") && on.startsWith("Puffer ist an"), { off, on });
+
+  await main.click('.tab:text-is("Speicher")');
+  await main.fill("#clip-name", "{Uhrzeit} {Spiel}!");
+  await main.press("#clip-name", "Enter");
+  await until("Name gespeichert", 10, async () => (await state()).settings.clip_name === "{time} {game}!");
+  await buffered(3);
+  const named = path.basename(await created(".mp4", () => press("F8")));
+  check("Eigener Name für neue Clips", /^\d\d-\d\d-\d\d .+!\.mp4$/.test(named), named);
+
+  await main.click('.tab:text-is("Programm")');
+  await main.click('.choices span:text-is("Hell")');
+  await main.click('.swatch[title="Blau"]');
+  const look = () => main.evaluate(() => `${document.documentElement.dataset.theme} ${getComputedStyle(document.body).backgroundColor} ${getComputedStyle(document.querySelector("#save")).backgroundColor}`);
+  const blue = "light rgb(247, 245, 252) rgb(110, 168, 255)";
+  await until("helles Design", 10, async () => (await look()) === blue).catch(() => {});
+  check("Helles Design mit blauer Farbe", (await look()) === blue, await look());
+  await main.screenshot({ path: "bericht/hell.png" });
+
   // ---------- Einstellungen ----------
   await settings();
   await main.click('.tab:text-is("Aufnahme")');
@@ -661,13 +757,17 @@ try {
   await until("gerettete Aufnahme", 40, () => files().length === before + 1);
   check("Aufnahme nach Absturz gerettet", !probe(files()[0]).errors, probe(files()[0]));
   check("Startet unsichtbar und ohne Browser im Infobereich", !windows() && !browsers());
+  const cpu = () => Number(ps("(Get-Process clipper).TotalProcessorTime.TotalMilliseconds"));
+  const worked = cpu();
   await sleep(15000);
+  console.log(`       clipper ohne ffmpeg im Hintergrund: ${((cpu() - worked) / 150).toFixed(2)} % eines Kerns`);
   await created(".mp4", () => press("F8"));
   check("Speichert auch ohne Fenster", true);
   memory("Arbeitsspeicher im Hintergrund");
   await start();
   await until("Fenster nach zweitem Start", 15, windows);
   check("Zweiter Start holt das Fenster", true);
+  check("Design bleibt nach dem Neustart", (await look()) === blue, await look());
   await buffered(3);
   memory("Arbeitsspeicher mit offenem Fenster");
   // Viele Clips durchscrollen: Die Übersicht darf dafür keine Videos laden.

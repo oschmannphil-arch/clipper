@@ -21,7 +21,11 @@ Der Installer ist nicht signiert. Zeigt Windows „Der Computer wurde durch Wind
 | Alt + F6 | Stelle in der laufenden Aufnahme markieren |
 | Alt + F7 | letzten Clip auf unter 10 MB verkleinern und für Discord kopieren |
 
-Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Schließt oder
+In der Bibliothek wechseln die Pfeiltasten den Clip, F gibt einen Stern, und Entf löscht beim zweiten Druck. Strg + Klick
+und Umschalt + Klick wählen mehrere Clips aus. Clips lassen sich mit der Maus direkt in Discord oder einen Ordner ziehen.
+
+Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Dort legst du auch
+eine Taste fest, die den Puffer aus- und einschaltet, wie neue Clips heißen und welche Farben clipper hat. Schließt oder
 minimierst du das Fenster, läuft clipper ohne Oberfläche weiter und braucht weniger Arbeitsspeicher. Öffnen
 und beenden kannst du es dann über das Symbol im Infobereich. Startet ein Spiel, schließt sich das Fenster von selbst.
 Das lässt sich unter „Programm“ ausschalten.

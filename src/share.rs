@@ -14,6 +14,24 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     clipboard.set_text(text).map_err(|e| say!("Nicht kopiert: {e}", "Not copied: {e}"))
 }
 
+/// Zieht die Dateien wie aus dem Explorer, bis die Maustaste losgelassen wird. Muss im Hauptthread laufen.
+#[cfg(windows)]
+pub fn drag(paths: &[std::path::PathBuf]) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::DROPEFFECT_COPY;
+    use windows::Win32::UI::Shell::{BHID_DataObject, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop};
+    use windows::core::HSTRING;
+
+    unsafe {
+        let items: Vec<_> = paths.iter().map(|path| ILCreateFromPathW(&HSTRING::from(path.as_path())).cast_const()).collect();
+        // SHCreateDataObject ginge auch, liefert für volle Pfade aber keine Dateiliste.
+        let data = SHCreateShellItemArrayFromIDLists(&items).and_then(|list| list.BindToHandler::<_, IDataObject>(None, &BHID_DataObject));
+        items.into_iter().for_each(|item| ILFree(Some(item)));
+        // Nur kopieren: Nach dem Verschieben wäre der Clip aus der Bibliothek weg.
+        SHDoDragDrop(None, &data?, None, DROPEFFECT_COPY).map(drop)
+    }
+}
+
 const UPLOAD: &str = "https://litterbox.catbox.moe/resources/internals/api.php";
 const MAX_BYTES: u64 = 1_000_000_000;
 

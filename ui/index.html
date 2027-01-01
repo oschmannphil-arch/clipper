@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>clipper</title>
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 <script type="module" src="main.js"></script>
 </head>
 <body>
@@ -49,8 +50,11 @@
 
   <div id="selection" hidden>
     <span id="selection-count"></span>
+    <input id="selection-tag" list="known-tags" placeholder="Tag, dann Enter" aria-label="Tag für alle ausgewählten Clips">
+    <datalist id="known-tags"></datalist>
+    <button id="selection-star"></button>
     <button id="merge">Zusammenfügen</button>
-    <button id="selection-delete" class="quiet danger">Löschen</button>
+    <button id="selection-delete" class="quiet danger" title="Taste Entf">Löschen</button>
     <button id="selection-clear" class="quiet">Auswahl aufheben</button>
   </div>
 
@@ -148,7 +152,7 @@
 <dialog id="player" aria-labelledby="player-title">
   <div id="player-media"></div>
   <div class="player-info">
-    <button id="player-star" class="star"></button>
+    <button id="player-star" class="star" title="Taste F"></button>
     <input id="player-title" aria-label="Name">
     <input id="player-tags" placeholder="Tags, mit Komma getrennt" aria-label="Tags">
   </div>
@@ -159,7 +163,7 @@
     <button id="player-link">Link erstellen</button>
     <span class="spacer"></span>
     <button id="player-show" class="quiet">Im Ordner zeigen</button>
-    <button id="player-delete" class="quiet danger">Löschen</button>
+    <button id="player-delete" class="quiet danger" title="Taste Entf">Löschen</button>
     <button id="player-close" class="quiet">Schließen</button>
   </footer>
 </dialog>

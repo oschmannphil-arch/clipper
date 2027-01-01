@@ -1,5 +1,20 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.0", changes: [
+    "Mehrere Clips auf einmal: Wähl sie mit Strg oder Umschalt + Klick aus und gib allen zusammen einen Tag oder einen Stern.",
+    "Zieh einen Clip mit der Maus direkt aus clipper in Discord oder einen Ordner. Das Original bleibt, wo es ist.",
+    "Tasten in der Bibliothek: Pfeile wechseln den Clip, F gibt einen Stern, Entf löscht beim zweiten Druck.",
+    "Eine eigene Taste schaltet den Puffer aus und wieder ein. Du legst sie in den Einstellungen unter „Tasten“ fest.",
+    "Unter „Speicher“ bestimmst du, wie neue Clips heißen.",
+    "Unter „Programm“ gibt es ein helles und ein schwarzes Design, dazu eine eigene Farbe statt Gold.",
+  ], en: [
+    "Several clips at once: select them with Ctrl or Shift + click and give all of them a tag or a star.",
+    "Drag a clip with the mouse straight from clipper into Discord or a folder. The original stays where it is.",
+    "Keys in the library: arrows switch clips, F adds a star, Del deletes on the second press.",
+    "A key of your choice turns the buffer off and on again. Set it under “Keys” in the settings.",
+    "Under “Storage” you decide what new clips are called.",
+    "Under “App” there is a light and a black theme, plus your own colour instead of gold.",
+  ] },
   { version: "1.4.2", changes: [
     "Ältere NVIDIA-Karten wie die GTX 10 nehmen jetzt mit der Grafikkarte auf. Bisher sprang dort die CPU ein, und das kostete FPS im Spiel.",
     "Muss doch die CPU aufnehmen, bekommt das Spiel mehr Rechenzeit ab, und clipper sagt dir Bescheid.",

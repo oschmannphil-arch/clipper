@@ -9,6 +9,20 @@ export default {
   "1 Minute": "1 minute", "{} Sekunden": "{} seconds", "{} Minuten": "{} minutes", "Sekunden": "seconds",
   "Entfernen": "Remove", "Löschen": "Delete", "Abbrechen": "Cancel", "Schließen": "Close", "Öffnen": "Open", "Ändern": "Change",
 
+  // Auswahl, Namen und Farben
+  "Favorit entfernen": "Remove favourite", "Tag, dann Enter": "Tag, then Enter",
+  "Tag für alle ausgewählten Clips": "Tag for all selected clips", "Tag vergeben: {}": "Tag added: {}", "Tag entfernt: {}": "Tag removed: {}",
+  "Taste F": "Key F", "Taste Entf": "Key Del",
+  "Puffer ein- und ausschalten": "Turn buffer on and off",
+  "Ist er aus, lässt sich nichts speichern. Nach einem Neustart läuft er wieder.": "While it's off, nothing can be saved. It runs again after a restart.",
+  "In der Bibliothek": "In the library",
+  "Pfeiltasten wechseln den Clip, F gibt einen Stern, Entf löscht beim zweiten Druck. Strg + Klick und Umschalt + Klick wählen mehrere aus, Strg + A alle. Im geöffneten Clip spult Umschalt + Pfeil 5 Sekunden.":
+    "Arrow keys switch clips, F adds a star, Del deletes on the second press. Ctrl + click and Shift + click select several, Ctrl + A selects all. In an open clip, Shift + arrow skips 5 seconds.",
+  "Namen neuer Clips": "Names of new clips", "{Spiel}": "{game}", "{Datum}": "{date}", "{Uhrzeit}": "{time}",
+  "Der nächste hieße „{}“. Auto-Clips heißen weiter nach dem, was passiert ist.": "The next one would be called “{}”. Auto clips are still named after what happened.",
+  "Design": "Theme", "Dämmerung": "Dusk", "Hell": "Light", "Schwarz": "Black", "Farbe": "Colour", "Eigene": "Custom", "Eigene Farbe": "Custom colour",
+  "Gold": "Gold", "Blau": "Blue", "Grün": "Green", "Rot": "Red", "Violett": "Violet",
+
   // Kopf
   "Puffer ausgeschaltet": "Buffer turned off", "Wartet auf das Fenster": "Waiting for the window",
   "Wartet auf ein Spiel": "Waiting for a game", "Puffer startet": "Buffer is starting", "Puffer steht": "Buffer stopped",

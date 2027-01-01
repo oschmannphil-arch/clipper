@@ -26,6 +26,7 @@ use serde::Serialize;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
@@ -34,7 +35,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use clips::Kind;
 use moments::Moment;
 use recorder::{FinishedTape, Recorder, Status};
-use settings::{Encoder, Settings, Sound, Source};
+use settings::{Encoder, Settings, Sound, Source, Theme};
 use text::{say, t};
 
 /// Startparameter beim Autostart: gleich in den Infobereich.
@@ -89,6 +90,8 @@ struct View {
     encoders: Option<Vec<Encoder>>,
     update: Option<update::Update>,
     version: &'static str,
+    /// So hieße ein Clip, der jetzt gespeichert wird.
+    next_name: String,
 }
 
 #[tauri::command(async)]
@@ -113,6 +116,7 @@ fn state(app: State<App>) -> View {
         rate: app.recorder.rate.load(Ordering::Relaxed),
         kbit: active.kbit(height) + tracks * 160,
         settings: app.settings(),
+        next_name: clips::title(&active.clip_name, app.recorder.game().as_deref()),
         active,
         taken: app.taken.lock().unwrap().clone(),
         encoders: app.hardware.lock().unwrap().clone(),
@@ -233,6 +237,11 @@ fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Outco
         }
         refresh_tray(&handle);
     }
+    if new.theme != old.theme
+        && let Some(window) = handle.get_webview_window("main")
+    {
+        let _ = window.set_theme(Some(look(new.theme).0));
+    }
     if new.sound && new.sound_volume != old.sound_volume {
         play_sound(new.sound_volume); // zum Anhören
     }
@@ -274,7 +283,16 @@ fn on_hotkey(handle: &AppHandle, pressed: &Shortcut) {
         share_last(handle);
     } else if is(&settings.mark_key) {
         mark(handle);
+    } else if is(&settings.pause_key) {
+        toggle_buffer(handle);
     }
+}
+
+fn toggle_buffer(handle: &AppHandle) {
+    let recorder = &handle.state::<App>().recorder;
+    let paused = !recorder.paused();
+    recorder.set_paused(paused);
+    announce(handle, if paused { t("Puffer ist aus", "Buffer is off") } else { t("Puffer ist an", "Buffer is on") });
 }
 
 #[tauri::command(async)]
@@ -401,7 +419,9 @@ fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
         let sound = if app.settings().audio.separate { sound } else { Sound::All };
         let _one_at_a_time = app.saving.lock().unwrap();
         let result = snapshot.ok_or_else(nothing_yet).and_then(|ts| {
-            clips::add(&app.settings().dir, game.as_deref(), None, Kind::Clip, |out| clips::write_clip(&ts, sound, out))
+            let settings = app.settings();
+            let title = clips::title(&settings.clip_name, game.as_deref());
+            clips::add(&settings.dir, game.as_deref(), Some(&title), Kind::Clip, |out| clips::write_clip(&ts, sound, out))
         });
         let message = say!("Clip gespeichert, {}", "Clip saved, {}", length_name(have.as_secs_f64().round() as u64));
         finish(&handle, Kind::Clip, result, message);
@@ -433,7 +453,9 @@ fn take_screenshot(handle: &AppHandle) {
         let game = app.recorder.game();
         let result = snapshot.ok_or_else(nothing_yet).and_then(|ts| {
             let write = |out: &Path| clips::write_screenshot(&ts, out);
-            clips::add(&app.settings().dir, game.as_deref(), None, Kind::Screenshot, write)
+            let settings = app.settings();
+            let title = clips::title(&settings.clip_name, game.as_deref());
+            clips::add(&settings.dir, game.as_deref(), Some(&title), Kind::Screenshot, write)
         });
         finish(&handle, Kind::Screenshot, result, t("Screenshot gespeichert", "Screenshot saved").into());
     });
@@ -470,7 +492,9 @@ fn mark(handle: &AppHandle) {
 
 fn store_tape(handle: &AppHandle, tape: FinishedTape) {
     let app = handle.state::<App>();
-    let result = clips::add_tape(&app.settings().dir, &tape.path, tape.game.as_deref(), tape.marks);
+    let settings = app.settings();
+    let title = clips::title(&settings.clip_name, tape.game.as_deref());
+    let result = clips::add_tape(&settings.dir, &tape.path, tape.game.as_deref(), Some(&title), tape.marks);
     let message = say!("Aufnahme gespeichert, {}", "Recording saved, {}", length_name(tape.seconds));
     finish(handle, Kind::Recording, result, message);
 }
@@ -503,8 +527,23 @@ fn rename_clip(app: State<App>, id: String, title: String) -> Outcome<String> {
 }
 
 #[tauri::command(async)]
-fn describe_clip(app: State<App>, id: String, favorite: bool, tags: Vec<String>) -> Outcome {
-    clips::describe(&app.settings().dir, &id, favorite, tags)
+fn describe_clips(app: State<App>, changes: Vec<clips::Description>) -> Outcome {
+    clips::describe(&app.settings().dir, changes)
+}
+
+#[tauri::command(async)]
+fn drag_clips(handle: AppHandle, app: State<App>, ids: Vec<String>) -> Outcome {
+    let paths: Vec<_> = clips::list(&app.settings().dir).into_iter().filter(|c| ids.contains(&c.id)).map(|c| c.path).collect();
+    #[cfg(windows)]
+    let run = move || {
+        if let Err(e) = share::drag(&paths) {
+            capture::log(&format!("Ziehen: {e}"));
+        }
+    };
+    #[cfg(windows)]
+    return handle.run_on_main_thread(run).map_err(|e| e.to_string());
+    #[cfg(not(windows))]
+    Err(format!("{}: {paths:?}", handle.package_info().name))
 }
 
 #[tauri::command(async)]
@@ -780,6 +819,15 @@ fn watch_state(handle: &AppHandle) {
     }
 }
 
+/// Titelleiste und Hintergrund, wie `--ground` in style.css.
+fn look(theme: Theme) -> (tauri::Theme, [u8; 3]) {
+    match theme {
+        Theme::Dusk => (tauri::Theme::Dark, [0x1b, 0x19, 0x28]),
+        Theme::Light => (tauri::Theme::Light, [0xf7, 0xf5, 0xfc]),
+        Theme::Black => (tauri::Theme::Dark, [0, 0, 0]),
+    }
+}
+
 /// Holt das Fenster nach vorn oder baut es neu auf. Im Hintergrund gibt es keins, das spart den Browser.
 fn show_window(handle: &AppHandle) {
     let handle = handle.clone();
@@ -799,7 +847,9 @@ fn show_window(handle: &AppHandle) {
             if let Ok(args) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
                 builder = builder.additional_browser_args(&args);
             }
-            builder.build()
+            // Sonst blitzt beim Öffnen kurz die falsche Farbe auf.
+            let (title_bar, [r, g, b]) = look(handle.state::<App>().settings().theme);
+            builder.theme(Some(title_bar)).background_color(Color(r, g, b, 255)).build()
         });
         if let Err(e) = build {
             capture::log(&format!("Fenster: {e}"));
@@ -876,10 +926,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 save(handle, first.seconds, first.sound);
             }
             "record" => toggle_tape(handle),
-            "pause" => {
-                let recorder = &handle.state::<App>().recorder;
-                recorder.set_paused(!recorder.paused());
-            }
+            "pause" => toggle_buffer(handle),
             _ => quit(handle),
         })
         .on_tray_icon_event(|tray, event| {
@@ -941,7 +988,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             state, choices, set_settings, set_paused, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
-            rename_clip, describe_clip, delete_clips, show_clip, copy_clip, upload_clip, still, clip_info, export,
+            rename_clip, describe_clips, drag_clips, delete_clips, show_clip, copy_clip, upload_clip, still, clip_info, export,
             cancel_export, open_folder, open_log, check_update, install_update, set_editing, suggest, take_open
         ])
         .on_window_event(|window, event| {

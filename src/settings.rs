@@ -42,6 +42,15 @@ pub enum Language {
     De,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Theme {
+    #[default]
+    Dusk,
+    Light,
+    Black,
+}
+
 /// Der Ordner von KovaaK's in Steam und der Schalter für ganze Szenarien.
 pub const KOVAAKS: &str = "FPSAimTrainer";
 pub const KOVAAKS_RUN: &str = "kovaak.run";
@@ -139,6 +148,8 @@ pub struct Settings {
     pub share_key: String,
     /// Markiert eine Stelle in der laufenden Aufnahme.
     pub mark_key: String,
+    /// Schaltet den Puffer aus und wieder ein.
+    pub pause_key: String,
     /// Schlüssel ist der Name des Spiels, wie er auch in der Bibliothek steht.
     pub profiles: BTreeMap<String, Profile>,
     /// Programme, die der Nutzer selbst als Spiel eingetragen hat (Dateiname der .exe).
@@ -149,6 +160,8 @@ pub struct Settings {
     pub sound_volume: f32,
     pub overlay: bool,
     pub dir: PathBuf,
+    /// Muster für die Namen neuer Clips, siehe `clips::title`.
+    pub clip_name: String,
     /// 0 = kein Limit.
     pub limit_gb: u32,
     pub autostart: bool,
@@ -158,6 +171,9 @@ pub struct Settings {
     /// Der Vorschlag für passende Werte wurde schon beantwortet.
     pub tuned: bool,
     pub language: Language,
+    pub theme: Theme,
+    /// Eigene Farbe als `#rrggbb`, leer = Gold.
+    pub accent: String,
 }
 
 impl Default for Settings {
@@ -177,6 +193,7 @@ impl Default for Settings {
             screenshot_key: "Alt+F8".into(),
             share_key: "Alt+F7".into(),
             mark_key: "Alt+F6".into(),
+            pause_key: String::new(),
             profiles: BTreeMap::new(),
             games: Vec::new(),
             audio: Audio::default(),
@@ -185,12 +202,15 @@ impl Default for Settings {
             sound_volume: 1.0,
             overlay: true,
             dir: std::env::home_dir().unwrap_or_default().join("Videos").join("Clips"),
+            clip_name: "{game} {date} {time}".into(),
             limit_gb: 0,
             autostart: false,
             close_in_game: true,
             auto_update: true,
             tuned: false,
             language: Language::En,
+            theme: Theme::Dusk,
+            accent: String::new(),
         }
     }
 }
@@ -217,6 +237,13 @@ impl Settings {
         for profile in self.profiles.values_mut() {
             picture(&mut profile.resolution, &mut profile.fps);
             profile.seconds = profile.seconds.clamp(5, 600);
+        }
+        if self.clip_name.trim().is_empty() {
+            self.clip_name = Settings::default().clip_name;
+        }
+        // Landet in den Farben der Oberfläche.
+        if self.accent.strip_prefix('#').is_none_or(|hex| hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit())) {
+            self.accent.clear();
         }
         let audio = &mut self.audio;
         for volume in [&mut audio.game_volume, &mut audio.mic_volume, &mut audio.discord_volume, &mut self.sound_volume] {
@@ -260,7 +287,7 @@ impl Settings {
     /// Alle vergebenen Tasten, ohne leere.
     pub fn hotkeys(&self) -> Vec<&str> {
         let clips = self.shortcuts.iter().map(|s| &s.keys);
-        let others = [&self.record_key, &self.screenshot_key, &self.share_key, &self.mark_key];
+        let others = [&self.record_key, &self.screenshot_key, &self.share_key, &self.mark_key, &self.pause_key];
         clips.chain(others).map(String::as_str).filter(|k| !k.is_empty()).collect()
     }
 
@@ -321,6 +348,12 @@ mod tests {
         let s = Settings::load(&file);
         assert_eq!((s.buffer_seconds(), s.fps, s.audio.mic_volume, s.audio.separate), (600, 10, 2.0, true));
         assert_eq!((s.sound_volume, Settings::default().sound_volume), (0.0, 1.0));
+        assert_eq!((s.clip_name.as_str(), s.theme, s.accent.as_str()), ("{game} {date} {time}", Theme::Dusk, ""));
+        let checked = |accent: &str| Settings { accent: accent.into(), clip_name: " ".into(), ..Settings::default() }.checked();
+        assert_eq!((checked("#12aBff").accent.as_str(), checked("#12aBff").clip_name), ("#12aBff", Settings::default().clip_name));
+        for broken in ["red", "12abff", "#12abf", "#12abfg", "#ä2abf", "#123456;"] {
+            assert_eq!(checked(broken).accent, "", "{broken}");
+        }
         assert_eq!(s.hotkeys(), ["F7", "Alt+F9", "Alt+F8", "Alt+F7", "Alt+F6"]);
         assert_eq!(Settings { buffer: 30, ..s.clone() }.checked().buffer_seconds(), 30);
         assert_eq!(Settings { buffer: 9999, ..s.clone() }.checked().buffer_seconds(), 600);
