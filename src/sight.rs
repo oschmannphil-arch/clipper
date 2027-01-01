@@ -460,7 +460,6 @@ impl Check {
             // Stimmt das Bild, steht das Spiel einfach still. Ebenso, wenn sich auf dem Bildschirm nichts mehr tut: Dann ist die
             // Aufnahme nur nicht bis zum letzten Bild fertig.
             let calm = alike > 0.9 || !black && !self.screen.is_empty() && since <= FEW;
-            // Weicht nur ein Teil ab, liegt dort bloß ein Video oder Discord vor dem Spiel.
             self.busy.resize(screen.len(), false);
             self.busy.iter_mut().zip(screen.iter().zip(&self.screen)).for_each(|(busy, (a, b))| *busy |= a.abs_diff(*b) > 8);
             // Widersprechen muss auch der Teil des Bildschirms, in dem sich nichts tut: Der andere kann ein Video davor sein.

@@ -396,9 +396,13 @@ try {
   await buffered(5);
   await sleep(5000);
   seen = view(await created(".mp4", byClick));
-  check("Auch dann ist das Spiel im Clip", good(seen, "r"), seen);
+  // Das Fenster „Keine Rückmeldung“ zeigt mal das laufende Spiel, mal ein altes Bild davon. Im Clip soll sein, was auch der Spieler sieht.
+  const desktop = "bericht/haengt.mp4";
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "gdigrab", "-framerate", "10", "-t", "5", "-i", "desktop", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", desktop]);
+  const real = view(desktop);
+  check("Auch dann ist im Clip, was auf dem Bildschirm zu sehen ist", seen.colors.endsWith(real.colors.at(-1).repeat(10)) && !/[gs]/.test(seen.colors + real.colors) && (real.fresh <= 10 || seen.fresh > 10), { seen, real });
   check("Kein Clip mit falschem oder stehendem Bild", trouble.length === 0, trouble);
-  console.log(fs.readFileSync(log, "utf8").split("\n").filter((line) => /Nimmt auf|ab jetzt|Das Bild|Nichts gesp|Ghost|keine Bilder|unterbrochen|Spiel: /.test(line)).join("\n"));
+  console.log(fs.readFileSync(log, "utf8").split("\n").filter((line) => /Nimmt auf|ab jetzt|Das Bild|Bild steht|Nichts gesp|Ghost|keine Bilder|unterbrochen|Spiel: /.test(line)).join("\n"));
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
   await quit();
