@@ -158,32 +158,32 @@ try {
   await until("Spiel zu", 20, async () => (await state()).game === null);
   await buffered(3);
   await browser.close();
-  const showAs = (command) => ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);';
-    [void][Win.M]::ShowWindowAsync((Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').MainWindowHandle, ${command})`);
+  // Über den Titel gesucht: Was Windows für das Hauptfenster hält, wechselt mit der Einblendung.
+  const titled = (action) => ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);'; $w = [Win.M]::FindWindow([NullString]::Value, 'clipper'); ${action}`);
+  const present = () => titled("$w -ne [IntPtr]::Zero") === "True";
+  const showAs = (command) => titled(`[void][Win.M]::ShowWindowAsync($w, ${command})`);
   const minimize = async () => {
     showAs(6);
     await until("Browser nach Minimieren beendet", 30, () => !browsers());
   };
-  // Erst nachsehen, dann speichern: Solange die Einblendung zu sehen ist, hält Windows die für das Hauptfenster.
   await minimize();
-  check("Minimiert bleibt clipper in der Taskleiste", windows() === 1);
-  say("minimiert", list());
+  check("Minimiert bleibt clipper in der Taskleiste", present());
   memory("Arbeitsspeicher minimiert");
   showAs(9);
   await until("Oberfläche aus der Taskleiste zurück", 30, browsers);
   await connect();
   await show();
-  say("geöffnet", list());
   check("Aus der Taskleiste geöffnet, genau ein Fenster", windows() === 1 && !(await main.evaluate(() => document.hidden)));
   await browser.close();
   await minimize();
   await created(".mp4", () => press("F8"));
-  say("direkt nach dem Speichern", list());
   check("Minimiert ohne Browser, Clips gehen weiter", running("clipper") === 1 && running("ffmpeg") === 1);
   // Auch der Platzhalter lässt sich schließen, die Aufnahme läuft trotzdem weiter.
-  await until("Einblendung weg, Platzhalter da", 15, windows);
-  ps("[void](Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').CloseMainWindow()");
-  await until("Platzhalter zu", 15, () => !windows());
+  check("Platzhalter ist noch da", present());
+  titled("[void][Win.M]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)");
+  await until("Platzhalter zu", 15, () => !present());
   check("Aus der Taskleiste geschlossen läuft clipper weiter", running("clipper") === 1 && running("ffmpeg") === 1);
   memory("Arbeitsspeicher geschlossen");
   // Ohne Spiel führt ein Klick auf die Einblendung zum Bearbeiten, auch wenn das Fenster zu ist.
