@@ -1,7 +1,7 @@
 // Testspiel: erst "Menü" (blau), ab Sekunde AB (Umgebungsvariable, sonst 5) "Spiel" (rot). Ein heller Streifen springt, damit sich
 // wie in einem richtigen Spiel immer viel vom Bild ändert. Endet in Sekunde BIS.
 // Bauen: gcc -O1 -o spiel.exe spiel.c -ld3d11 -ld3d12 -ldxgi -lgdi32
-//   spiel <flip|blt|zwoelf> <randlos|voll|fenster> <ereignis> <titel>     spiel fremd <voll|teil> <aktiv|passiv> <sekunden>
+//   spiel <flip|blt|zwoelf> <randlos|voll|fenster> <ereignis> <titel>     spiel fremd <voll|teil> <aktiv|passiv|belebt> <sekunden>
 // Ereignisse in Sekunde AB: nichts, neufenster-weg, neufenster-da, neufenster-oben (ohne Fokus), neufenster-zu, aufloesung, haengt, neukette, minimiert
 #define COBJMACROS
 #define WIDL_C_INLINE_WRAPPERS
@@ -107,8 +107,9 @@ static DWORD WINAPI draw(void *unused) {
 static int fremd(char **a) { // Ein grünes Fenster davor, wie ein anderes Programm.
     art = "fremd"; int voll = is(a[2], "voll");
     HWND h = CreateWindowExA(WS_EX_TOPMOST | (is(a[3], "passiv") ? WS_EX_NOACTIVATE : 0), "gruen", "Fremdes Fenster", WS_POPUP, voll ? 0 : W / 8, voll ? 0 : H / 8, voll ? W : W * 3 / 4, voll ? H : H * 3 / 4, 0, 0, GetModuleHandleA(0), 0);
-    ShowWindow(h, is(a[3], "passiv") ? SW_SHOWNOACTIVATE : SW_SHOW); if (is(a[3], "aktiv")) front(h);
-    for (DWORD s = GetTickCount(); GetTickCount() - s < (DWORD)atoi(a[4]) * 1000; Sleep(10)) { MSG m; while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&m); }
+    ShowWindow(h, is(a[3], "passiv") ? SW_SHOWNOACTIVATE : SW_SHOW); if (!is(a[3], "passiv")) front(h);
+    for (DWORD s = GetTickCount(); GetTickCount() - s < (DWORD)atoi(a[4]) * 1000; Sleep(10)) { MSG m; while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+        if (is(a[3], "belebt")) { RECT r = { 0, 0, 40, 40 }; HDC dc = GetDC(h); SetDCBrushColor(dc, GetTickCount() / 100 % 2 ? RGB(0, 200, 0) : RGB(0, 120, 0)); FillRect(dc, &r, GetStockObject(DC_BRUSH)); ReleaseDC(h, dc); } }
     return 0;
 }
 int main(int n, char **a) {

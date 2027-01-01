@@ -299,6 +299,10 @@ impl Recorder {
         if let Some(tape) = self.tape.lock().unwrap().as_mut() {
             tape.pending.clear();
         }
+        let mut status = self.status.lock().unwrap();
+        if matches!(*status, Status::Recording { .. }) {
+            *status = Status::Waiting;
+        }
     }
 
     /// Übernimmt das neue Ziel. `true` heißt, die Aufnahme muss dafür neu starten.
@@ -803,6 +807,7 @@ mod tests {
         assert!(recorder.live().is_ok() && pending() == 1);
         recorder.cover(true);
         assert!(recorder.live().is_err() && pending() == 0);
+        assert!(matches!(*recorder.status.lock().unwrap(), Status::Waiting));
         // Ab jetzt wirft die Aufnahme selbst weg, was kommt.
         assert!(recorder.cut_off.load(Ordering::Relaxed));
     }
