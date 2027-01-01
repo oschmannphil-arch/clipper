@@ -448,9 +448,14 @@ try {
     }, { kind });
     await until(`Quelle ${kind}`, 40, async () => { const s = await state(); return s.status.state === "recording" && s.buffered >= 5; });
   };
-  const visitor = spawn(discord, ["fremd", "voll", "aktiv", "60"], { stdio: "ignore" });
-  // Der erste Start einer neuen Datei dauert auf dem Testrechner verschieden lange.
-  await until("Discord ist vorne", 30, () => ps("(Get-Process Discord).MainWindowTitle") === "Fremdes Fenster");
+  /** Öffnet ein fremdes Fenster über dem Spiel und wartet, bis es wirklich zu sehen ist. Das dauert auf dem Testrechner verschieden lange. */
+  const visit = async (size) => {
+    const [began, window] = [Date.now(), spawn(discord, ["fremd", size, "aktiv", "90"], { stdio: "ignore" })];
+    await until("Discord ist zu sehen", 40, () => ps("(Get-Process Discord).MainWindowTitle") === "Fremdes Fenster");
+    console.log(`       Discord (${size}) nach ${Date.now() - began} ms zu sehen`);
+    return window;
+  };
+  const visitor = await visit("voll");
   await sleep(6000);
   seen = view(await created(".mp4", () => press("F8")));
   check("Mit „Spiel, sonst Hauptbildschirm“ läuft es weiter, und Discord ist dabei", /r.*g{15}$/.test(seen.colors) && (await state()).status.state === "recording", { ...seen, status: (await state()).status });
@@ -462,7 +467,7 @@ try {
     const taping = size === "voll";
     if (taping) press("Alt", "F9");
     await sleep(5000); // Das Nachmessen davor braucht alle Kerne, die Bilder aus dieser Zeit zählen nicht.
-    const other = spawn(discord, ["fremd", size, "aktiv", "60"], { stdio: "ignore" });
+    const other = await visit(size);
     const waits = await until("Pause", 10, async () => { const s = await state(); return s.status.state === "waiting" && s.game === "Altes Fenster"; }).catch(() => false);
     const shots = files(".png").length;
     press("Alt", "F8");
