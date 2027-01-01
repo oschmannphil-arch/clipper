@@ -100,19 +100,6 @@ fn ends_well(child: &mut Child, cancelled: &dyn Fn() -> bool) -> bool {
 /// Kleines graues Bild, das für einen Vergleich reicht. `area` mittelt, so bleibt vom Mauszeiger fast nichts.
 pub const THUMB: &str = "scale=64:36:flags=area -f rawvideo -pix_fmt gray pipe:1";
 
-/// Was an dieser Stelle des Bildschirms gerade zu sehen ist, als `THUMB` ohne Mauszeiger.
-pub fn glance(rect: Rect) -> Option<Vec<u8>> {
-    let args = format!("{} -frames:v 1 -vf {THUMB}", desktop(rect, 60).replacen("-framerate", "-draw_mouse 0 -analyzeduration 0 -framerate", 1));
-    let mut command = ffmpeg(&args);
-    background(&mut command);
-    let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
-    // Das Bild passt in die Pipe, ffmpeg wartet also nie darauf, dass es jemand liest.
-    let ok = ends_well(&mut child, &|| false);
-    let mut picture = Vec::new();
-    child.stdout.take()?.read_to_end(&mut picture).ok()?;
-    ok.then_some(picture)
-}
-
 /// Der langsame, aber immer verfügbare Weg, einen Teil des Bildschirms aufzunehmen.
 fn desktop(Rect { x, y, w, h }: Rect, fps: u32) -> String {
     if cfg!(windows) {

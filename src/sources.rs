@@ -81,6 +81,11 @@ pub fn covered(target: &Target) -> bool {
     !in_front(target) && platform::above(pid).iter().any(|w| hides(*w, target.rect))
 }
 
+/// Nahm `old` das Spiel vom Bildschirm auf, und es ist gerade zu, minimiert oder ein anderes? Dann zeigt er schon etwas Fremdes.
+pub fn left(old: &Target, now: Option<&Target>) -> bool {
+    matches!(old.grab, Grab::Screen { .. } | Grab::Area { .. }) && old.pid.is_some() && now.is_none_or(|now| now.pid != old.pid)
+}
+
 /// Liegt `window` über mehr als einem Viertel von `rect`?
 fn hides(window: Rect, rect: Rect) -> bool {
     let shared = |a: i32, a_size: u32, b: i32, b_size: u32| i64::from((a + a_size as i32).min(b + b_size as i32) - a.max(b)).max(0);
@@ -88,11 +93,13 @@ fn hides(window: Rect, rect: Rect) -> bool {
     area * 4 > i64::from(rect.w) * i64::from(rect.h)
 }
 
-/// Füllt ein Fenster den Bildschirm? Manche Spiele machen es absichtlich einen Punkt größer.
+/// Füllt ein Fenster den Bildschirm? Manche Spiele machen es absichtlich ein paar Punkte größer. Kleiner zählt nicht: Maximierte
+/// Programme lassen zwei Punkte frei, wenn sich die Taskleiste versteckt.
 fn fills(window: Rect, monitor: Rect) -> bool {
-    let near = |a: i64, b: i64| (a - b).abs() <= 4;
-    near(window.x.into(), monitor.x.into()) && near(window.y.into(), monitor.y.into())
-        && near(window.w.into(), monitor.w.into()) && near(window.h.into(), monitor.h.into())
+    let edge = |outside: i32| (-1..=4).contains(&outside);
+    edge(monitor.x - window.x) && edge(monitor.y - window.y)
+        && edge(window.x + window.w as i32 - monitor.x - monitor.w as i32)
+        && edge(window.y + window.h as i32 - monitor.y - monitor.h as i32)
 }
 
 /// Merkt sich das laufende Spiel, auch wenn gerade ein anderes Fenster vorne ist.
@@ -135,7 +142,7 @@ impl Watcher {
         let target = self.choose(source)?;
         // Den Bildschirm für sich hat immer das Programm im Vordergrund, auch wenn es nicht als Spiel erkannt ist.
         if platform::exclusive()
-            && let Some(front) = platform::foreground()
+            && let Some(front) = platform::foreground().filter(|w| w.pid != GHOST)
             && overlap(front.rect, target.rect)
         {
             let name = || crate::games::file_name(&front.exe).trim_end_matches(".exe").to_string();
@@ -260,7 +267,7 @@ mod tests {
         let screen = Rect { x: 0, y: 0, w: 1920, h: 1080 };
         assert!(fills(Rect { x: 0, y: 0, w: 1920, h: 1081 }, screen));
         assert!(fills(Rect { x: -1, y: -1, w: 1922, h: 1082 }, screen));
-        assert!(!fills(Rect { x: 0, y: 0, w: 1920, h: 1040 }, screen));
+        assert!(!fills(Rect { x: 0, y: 0, w: 1920, h: 1078 }, screen));
         assert!(!fills(Rect { x: 1920, y: 0, w: 1920, h: 1080 }, screen));
     }
 
@@ -278,7 +285,7 @@ mod tests {
 
 #[cfg(windows)]
 pub use platform::is_key_down;
-pub use platform::{BORDERLESS_WINDOW_CAPTURE, documents, monitors, optimize, refresh_rate, steam_folder, unoptimized, windows};
+pub use platform::{BORDERLESS_WINDOW_CAPTURE, documents, glance, monitors, optimize, refresh_rate, steam_folder, unoptimized, windows};
 
 #[cfg(windows)]
 #[allow(non_snake_case)]
@@ -289,7 +296,11 @@ mod platform {
     use windows_sys::Wdk::Graphics::Direct3D::D3DKMTCheckExclusiveOwnership;
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DEVMODEW, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+        ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetDC, GetMonitorInfoW, HALFTONE, HDC, HMONITOR, MONITORINFO,
+        MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt,
+    };
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegEnumValueW, RegGetValueW,
         RegOpenKeyExW, RegSetKeyValueW,
@@ -480,6 +491,28 @@ mod platform {
         text(&class) == "Ghost"
     }
 
+    /// Was in `rect` auf dem Bildschirm gerade zu sehen ist, verkleinert auf `w` mal `h` Graustufen und ohne Mauszeiger.
+    pub fn glance(rect: Rect, w: i32, h: i32) -> Option<Vec<u8>> {
+        unsafe {
+            let screen = GetDC(null_mut());
+            let memory = CreateCompatibleDC(screen);
+            let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..zeroed() };
+            let mut pixels = null_mut();
+            let bitmap = CreateDIBSection(memory, &BITMAPINFO { bmiHeader: head, ..zeroed() }, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+            let before = SelectObject(memory, bitmap);
+            SetStretchBltMode(memory, HALFTONE); // bildet Mittelwerte
+            let done = StretchBlt(memory, 0, 0, w, h, screen, rect.x, rect.y, rect.w as i32, rect.h as i32, SRCCOPY) != 0;
+            let gray = |[b, g, r, _]: &[u8; 4]| ((299 * u32::from(*r) + 587 * u32::from(*g) + 114 * u32::from(*b)) / 1000) as u8;
+            let picture = (done && !pixels.is_null())
+                .then(|| std::slice::from_raw_parts(pixels.cast::<[u8; 4]>(), (w * h) as usize).iter().map(gray).collect());
+            SelectObject(memory, before);
+            DeleteObject(bitmap);
+            DeleteDC(memory);
+            ReleaseDC(null_mut(), screen);
+            picture
+        }
+    }
+
     /// Fenster über dem obersten von `pid`. Overlays, durch die man hindurchklickt oder die nie den Fokus nehmen, zählen nicht.
     pub fn above(pid: u32) -> Vec<Rect> {
         unsafe extern "system" fn add(hwnd: HWND, list: LPARAM) -> i32 {
@@ -601,6 +634,10 @@ mod platform {
 
     pub fn above(_: u32) -> Vec<Rect> {
         Vec::new()
+    }
+
+    pub fn glance(_: Rect, _: i32, _: i32) -> Option<Vec<u8>> {
+        None
     }
 
     pub fn unoptimized(_: u32) -> Vec<String> {

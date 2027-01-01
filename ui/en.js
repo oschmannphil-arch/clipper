@@ -25,7 +25,7 @@ export default {
 
   // Kopf
   "Puffer ausgeschaltet": "Buffer turned off", "Wartet auf das Fenster": "Waiting for the window",
-  "Wartet auf ein Spiel": "Waiting for a game", "Puffer startet": "Buffer is starting", "Puffer steht": "Buffer stopped",
+  "{}Pause, solange etwas davor liegt": "{}Paused while something covers it", "Wartet auf ein Spiel": "Waiting for a game", "Puffer startet": "Buffer is starting", "Puffer steht": "Buffer stopped",
   "Kein Bild vom Spiel": "No picture from the game", "Haken entfernen": "Remove the tick",
   "{}Aufnahme läuft seit {}": "{}Recording for {}",
   "{}Puffer läuft, {} bereit": "{}Buffer on, {} ready",

@@ -385,15 +385,18 @@ try {
     await until(`${name} wird aufgenommen`, 40, async () => { const s = await state(); return s.game === name && s.status.state === "recording" && s.buffered >= 3 && s.buffered < 40; });
     return (second) => sleep(Math.max(0, began + second * 1000 - Date.now()));
   };
-  /** Farbe der Bildmitte alle 0,2 s (b = Menü, r = Spiel, g = fremdes Fenster, s = schwarz) und wie viele der letzten vier Sekunden neue Bilder sind. */
+  /** Farbe der Bildmitte alle 0,2 s (b = Menü, r = Spiel, g = fremdes Fenster, s = schwarz), neue Bilder in den letzten vier Sekunden und das längste Standbild. */
   const view = (file) => {
     const raw = (...args) => spawnSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v", "-vf", args[0], "-f", "rawvideo", "-pix_fmt", args[1], "-"], { maxBuffer: 1e9 }).stdout;
     const rgb = raw("fps=5,scale=9:9:flags=area,crop=1:1:4:4", "rgb24");
     const name = (r, g, b) => Math.max(r, g, b) < 25 ? "s" : g > 80 && g > 2 * r && g > 2 * b ? "g" : r > 2 * b ? "r" : b > 2 * r ? "b" : "?";
     const colors = Array.from({ length: rgb.length / 3 }, (_, i) => name(...rgb.subarray(3 * i, 3 * i + 3))).join("");
-    const gray = raw("fps=10,scale=16:1:flags=area", "gray").subarray(-40 * 16);
+    const gray = raw("fps=10,scale=16:1:flags=area", "gray");
     const changed = (i) => gray.subarray(i, i + 16).some((v, x) => Math.abs(v - gray[i - 16 + x]) > 6);
-    return { colors, fresh: Array.from({ length: gray.length / 16 - 1 }, (_, i) => changed(16 * (i + 1))).filter(Boolean).length };
+    const moves = Array.from({ length: gray.length / 16 - 1 }, (_, i) => changed(16 * (i + 1)));
+    let [still, longest] = [0, 0];
+    for (const move of moves) longest = Math.max(longest, still = move ? 0 : still + 0.1);
+    return { colors, fresh: moves.slice(-40).filter(Boolean).length, standbild: Number(longest.toFixed(1)) };
   };
   const ways = () => [...fs.readFileSync(log, "utf8").matchAll(/Nimmt auf: (\w+)/g)].map((m) => m[1]);
   const trouble = [];
@@ -408,10 +411,10 @@ try {
     for (const clip of files().filter((f) => !before.has(f))) {
       const seen = view(clip);
       console.log(`       ${what}: ${JSON.stringify(seen)}`);
-      if (/[gs]/.test(seen.colors) || (seen.colors.length > 15 && seen.fresh < 10)) trouble.push({ what, ...seen });
+      if (/[gs]/.test(seen.colors) || seen.standbild > 4) trouble.push({ what, ...seen });
     }
   };
-  const good = (seen, color) => seen.colors.endsWith(color.repeat(10)) && !/[gs]/.test(seen.colors) && seen.fresh > 15;
+  const good = (seen, color) => seen.colors.endsWith(color.repeat(10)) && !/[gs]/.test(seen.colors) && seen.fresh > 10 && seen.standbild < 3;
 
   // Das Spiel öffnet ein neues Fenster und lässt das alte stehen: Die Aufnahme des alten zeigt für immer das Menü.
   let at = await stage("Altes Fenster", "flip", "neufenster-oben", 50, 170);
@@ -435,12 +438,18 @@ try {
   const discord = path.resolve("Discord.exe");
   fs.copyFileSync("spiel.exe", discord);
   for (const size of ["voll", "teil"]) {
+    const taping = size === "voll";
+    if (taping) { press("Alt", "F9"); await sleep(5000); }
     const other = spawn(discord, ["fremd", size, "aktiv", "60"], { stdio: "ignore" });
-    const waits = await until("Pause", 10, async () => (await state()).status.state === "waiting").catch(() => false);
+    const waits = await until("Pause", 10, async () => { const s = await state(); return s.status.state === "waiting" && s.game === "Altes Fenster"; }).catch(() => false);
     const shots = files(".png").length;
     press("Alt", "F8");
     await sleep(6000);
     check(`Discord davor (${size}): clipper wartet, kein Screenshot`, waits && files(".png").length === shots, [(await state()).status, files(".png").length - shots]);
+    seen = view(await created(".mp4", () => press("F8")));
+    check(`F8 speichert dabei, was vorher war (${size})`, good(seen, "r"), seen);
+    // Länger als zehn Sekunden: Früher lag der Ton danach neben dem Bild.
+    if (taping) await sleep(6000);
     other.kill();
     await sleep(500);
     front("Altes Fenster");
@@ -448,9 +457,20 @@ try {
     await buffered(5);
     seen = view(await created(".mp4", () => press("F8")));
     check(`Danach ist nur das Spiel im Clip (${size})`, good(seen, "r"), seen);
+    if (!taping) continue;
+    const tape = await created(".mp4", () => press("Alt", "F9"));
+    const ends = ["v:0", "a:0"].map((track) => Number(execFileSync("ffprobe", ["-v", "error", "-select_streams", track, "-show_entries", "packet=pts_time", "-of", "csv=p=0", tape], { encoding: "utf8" }).trim().split(/[\s,]+/).at(-1)));
+    seen = view(tape);
+    check("In der Aufnahme ist Discord nicht zu sehen, und der Ton passt zum Bild", !/[gs]/.test(seen.colors) && Math.abs(ends[0] - ends[1]) < 1.5 && ends[0] > 15, { ...seen, ends });
   }
-  game.kill();
+  // Schließt sich das Spiel, liegt dort sofort der Desktop.
+  press("Alt", "F9");
+  await sleep(5000);
+  const tape = await created(".mp4", () => { game.kill(); press("F8"); });
   await until("Spiel zu", 20, async () => (await state()).game === null);
+  await sleep(5000);
+  const ended = files().filter((f) => fs.statSync(f).mtimeMs >= fs.statSync(tape).mtimeMs).map(view);
+  check("Geht das Spiel zu, endet alles mit dem Spiel und nicht mit dem Desktop", ended.length === 2 && ended.every((seen) => /^r+$/.test(seen.colors)), ended);
 
   // Das Spiel lädt und antwortet Windows nicht. Ab Windows 11 24H2 steht dann die Aufnahme seines Fensters.
   at = await stage("Haengt", "zwoelf", "haengt", 40, 130);

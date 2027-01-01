@@ -10,16 +10,21 @@ function statusText({ status, buffered, buffer_seconds, game, taping }) {
   const what = game ? `${game}: ` : "";
   switch (status.state) {
     case "recording": {
-      if (taping != null) return t`${what}Aufnahme läuft seit ${clock(taping)}`;
+      if (taping != null) break;
       const seconds = Math.floor(buffered);
       return seconds >= buffer_seconds ? t`${what}Puffer läuft, ${lengthName(buffer_seconds)} bereit` : t`${what}Puffer läuft, ${seconds} von ${buffer_seconds} Sekunden bereit`;
     }
     case "paused": return t("Puffer ausgeschaltet");
-    case "waiting": return t(view.settings.source.kind === "window" ? "Wartet auf das Fenster" : "Wartet auf ein Spiel");
+    case "waiting":
+      if (taping != null) break;
+      // Das Bild kommt vom Bildschirm, und ein anderes Fenster liegt vor dem Spiel, oft clipper selbst.
+      if (game) return t`${what}Pause, solange etwas davor liegt`;
+      return t(view.settings.source.kind === "window" ? "Wartet auf das Fenster" : "Wartet auf ein Spiel");
     case "blocked": return t("Kein Bild vom Spiel");
     case "starting": return t("Puffer startet");
     default: return t("Puffer steht");
   }
+  return t`${what}Aufnahme läuft seit ${clock(taping)}`;
 }
 
 /** Text und Knöpfe des Hinweises unter dem Streifen. */
@@ -55,7 +60,7 @@ function noticeFor({ status, active: s, taken, update, blocked }) {
 }
 
 function draw() {
-  const { status, buffered, buffer_seconds, active: s, taping, rate } = view;
+  const { status, buffered, buffer_seconds, active: s, taping, rate, game } = view;
   const recording = status.state === "recording";
   document.body.classList.toggle("recording", recording);
   document.body.classList.toggle("taping", taping != null);
@@ -84,7 +89,7 @@ function draw() {
   }));
   $("pause").textContent = t(view.paused ? "Puffer einschalten" : "Puffer ausschalten");
   $("record").textContent = t(taping == null ? "Aufnahme starten" : "Aufnahme beenden");
-  $("record").disabled = !recording;
+  $("record").disabled = !recording && !(status.state === "waiting" && game) && taping == null;
   $("save").disabled = $("screenshot").disabled = !buffered;
   setShortcut(s.shortcuts[0]);
 
