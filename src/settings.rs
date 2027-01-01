@@ -137,6 +137,8 @@ pub struct Settings {
     pub screenshot_key: String,
     /// Verkleinert den letzten Clip für Discord und kopiert ihn.
     pub share_key: String,
+    /// Markiert eine Stelle in der laufenden Aufnahme.
+    pub mark_key: String,
     /// Schlüssel ist der Name des Spiels, wie er auch in der Bibliothek steht.
     pub profiles: BTreeMap<String, Profile>,
     /// Programme, die der Nutzer selbst als Spiel eingetragen hat (Dateiname der .exe).
@@ -174,6 +176,7 @@ impl Default for Settings {
             record_key: "Alt+F9".into(),
             screenshot_key: "Alt+F8".into(),
             share_key: "Alt+F7".into(),
+            mark_key: "Alt+F6".into(),
             profiles: BTreeMap::new(),
             games: Vec::new(),
             audio: Audio::default(),
@@ -257,7 +260,8 @@ impl Settings {
     /// Alle vergebenen Tasten, ohne leere.
     pub fn hotkeys(&self) -> Vec<&str> {
         let clips = self.shortcuts.iter().map(|s| &s.keys);
-        clips.chain([&self.record_key, &self.screenshot_key, &self.share_key]).map(String::as_str).filter(|k| !k.is_empty()).collect()
+        let others = [&self.record_key, &self.screenshot_key, &self.share_key, &self.mark_key];
+        clips.chain(others).map(String::as_str).filter(|k| !k.is_empty()).collect()
     }
 
     /// Videobitrate in kbit/s für die Bildhöhe, die wirklich aufgenommen wird.
@@ -280,8 +284,12 @@ impl Settings {
     pub fn load(file: &Path) -> Self {
         let text = std::fs::read_to_string(file).unwrap_or_default();
         let mut settings = serde_json::from_str::<Settings>(&text).unwrap_or_default().checked();
-        // Die Taste kam erst später dazu und darf keine schon vergebene stören.
-        if settings.hotkeys().iter().filter(|k| **k == settings.share_key).count() > 1 {
+        // Diese Tasten kamen erst später dazu und dürfen keine schon vergebene stören.
+        let twice = |s: &Settings, key: &str| s.hotkeys().iter().filter(|k| **k == key).count() > 1;
+        if twice(&settings, &settings.mark_key) {
+            settings.mark_key.clear();
+        }
+        if twice(&settings, &settings.share_key) {
             settings.share_key.clear();
         }
         settings
@@ -313,13 +321,15 @@ mod tests {
         let s = Settings::load(&file);
         assert_eq!((s.buffer_seconds(), s.fps, s.audio.mic_volume, s.audio.separate), (600, 10, 2.0, true));
         assert_eq!((s.sound_volume, Settings::default().sound_volume), (0.0, 1.0));
-        assert_eq!(s.hotkeys(), ["F7", "Alt+F9", "Alt+F8", "Alt+F7"]);
+        assert_eq!(s.hotkeys(), ["F7", "Alt+F9", "Alt+F8", "Alt+F7", "Alt+F6"]);
         assert_eq!(Settings { buffer: 30, ..s.clone() }.checked().buffer_seconds(), 30);
         assert_eq!(Settings { buffer: 9999, ..s.clone() }.checked().buffer_seconds(), 600);
         s.save(&file).unwrap();
         assert_eq!(Settings::load(&file), s);
         std::fs::write(&file, r#"{"shortcuts": [{"keys":"Alt+F7","seconds":30}]}"#).unwrap();
-        assert_eq!(Settings::load(&file).hotkeys(), ["Alt+F7", "Alt+F9", "Alt+F8"]);
+        assert_eq!(Settings::load(&file).hotkeys(), ["Alt+F7", "Alt+F9", "Alt+F8", "Alt+F6"]);
+        std::fs::write(&file, r#"{"share_key": "Alt+F6"}"#).unwrap();
+        assert_eq!(Settings::load(&file).hotkeys(), ["F8", "F9", "Alt+F9", "Alt+F8", "Alt+F6"]);
         std::fs::write(&file, "kaputt").unwrap();
         assert_eq!(Settings::load(&file), Settings::default());
         std::fs::remove_file(&file).unwrap();

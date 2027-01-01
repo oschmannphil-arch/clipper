@@ -1,5 +1,16 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.4.0", changes: [
+    "Hochformat für TikTok, Shorts und Reels: Wähl es im Editor und zieh das Bild, bis das Wichtige zu sehen ist.",
+    "Zoom im Editor: Für einen Moment an eine Stelle heranzoomen, zum Beispiel bei einem Kopfschuss.",
+    "Highlight-Video mit einem Klick: Hängt deine Auto-Clips, alle Clips von heute oder deine Favoriten aneinander, auf Wunsch mit Musik.",
+    "Marker in Aufnahmen: Alt + F6 merkt sich die Stelle, im Editor springst du mit einem Klick hin.",
+  ], en: [
+    "Vertical video for TikTok, Shorts and Reels: pick it in the editor and drag the picture until the important part is visible.",
+    "Zoom in the editor: get closer to a spot for a moment, for example on a headshot.",
+    "Highlight video in one click: joins your auto clips, all of today's clips or your favorites, with music if you like.",
+    "Markers in recordings: Alt + F6 remembers the moment, and one click in the editor takes you there.",
+  ] },
   { version: "1.3.4", changes: [
     "Startet ein Spiel, schließt sich das Fenster von selbst und gibt seinen Arbeitsspeicher frei. Tasten und Auto-Clips laufen weiter. Abschalten kannst du das unter „Programm“.",
   ], en: [

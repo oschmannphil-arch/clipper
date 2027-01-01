@@ -272,6 +272,8 @@ fn on_hotkey(handle: &AppHandle, pressed: &Shortcut) {
         take_screenshot(handle);
     } else if is(&settings.share_key) {
         share_last(handle);
+    } else if is(&settings.mark_key) {
+        mark(handle);
     }
 }
 
@@ -456,9 +458,17 @@ fn toggle_tape(handle: &AppHandle) {
     });
 }
 
+/// Merkt sich die Stelle in der laufenden Aufnahme, damit sie im Editor leicht zu finden ist.
+fn mark(handle: &AppHandle) {
+    match handle.state::<App>().recorder.mark() {
+        Some(n) => announce(handle, &say!("Marker {n} gesetzt", "Marker {n} set")),
+        None => announce(handle, t("Marker gehen nur, während eine Aufnahme läuft", "Markers only work while a recording is running")),
+    }
+}
+
 fn store_tape(handle: &AppHandle, tape: FinishedTape) {
     let app = handle.state::<App>();
-    let result = clips::add_tape(&app.settings().dir, &tape.path, tape.game.as_deref());
+    let result = clips::add_tape(&app.settings().dir, &tape.path, tape.game.as_deref(), tape.marks);
     let message = say!("Aufnahme gespeichert, {}", "Recording saved, {}", length_name(tape.seconds));
     finish(handle, Kind::Recording, result, message);
 }
@@ -591,8 +601,10 @@ fn small_copy(handle: &AppHandle) -> Outcome {
     announce(handle, t("Clip wird für Discord verkleinert", "Shrinking the clip for Discord"));
     let project = edit::Project {
         title: say!("{} klein", "{} small", clip.title),
-        segments: vec![edit::Segment { clip: clip.id, start: 0.0, end: info.seconds, speed: 1.0 }],
+        segments: vec![edit::Segment { clip: clip.id, start: 0.0, end: info.seconds, speed: 1.0, focus: edit::middle() }],
         texts: Vec::new(),
+        zooms: Vec::new(),
+        portrait: false,
         music: None,
         volumes: None,
         max_mb: Some(DISCORD_MB),

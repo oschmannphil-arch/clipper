@@ -29,7 +29,7 @@ async function until(what, seconds, test) {
 
 // Der Lauf startet in PowerShell 7, und dessen Modulpfad verträgt die alte PowerShell nicht.
 const ps = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8", env: { ...env, PSModulePath: undefined } }).trim();
-const codes = { Alt: 0x12, F7: 0x76, F8: 0x77, F9: 0x78 };
+const codes = { Alt: 0x12, F6: 0x75, F7: 0x76, F8: 0x77, F9: 0x78 };
 function press(...keys) {
   return pressAnd("", ...keys);
 }
@@ -254,10 +254,14 @@ try {
 
   press("Alt", "F9");
   await until("Aufnahme an", 10, async () => (await state()).taping != null);
-  await sleep(6000);
+  await sleep(3500);
+  press("Alt", "F6");
+  await sleep(3500);
   file = await created(".mp4", () => press("Alt", "F9"));
   info = probe(file);
   check("Aufnahme mit Start und Stopp", info.seconds >= 5 && !info.errors, info);
+  const marks = (await main.evaluate(() => window.__TAURI__.core.invoke("list_clips"))).find((c) => c.kind === "recording").marks;
+  check("Alt+F6 setzt einen Marker in die Aufnahme", marks.length === 1 && marks[0] > 2 && marks[0] < info.seconds - 2, { marks, info });
 
   // ---------- Spiel erkennen ----------
   const ffplay = ps("(Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName");
@@ -547,6 +551,51 @@ try {
   info = probe(file);
   check("Schnitt mit Zeitlupe, Text und zweitem Clip", Math.abs(info.seconds - total) < 1.6 && !info.errors, { ...info, erwartet: total });
   check("Original unverändert", fs.readFileSync(renamed).equals(original));
+
+  // ---------- Hochformat, Zoom, Marker und Highlight-Video ----------
+  await main.click("#filters >> text=Aufnahmen");
+  await main.click(".clip .open");
+  await main.click("#player-edit");
+  await main.waitForSelector("#editor:not([hidden])");
+  await until("Vorschau geladen", 20, () => main.evaluate(() => document.getElementById("preview").readyState >= 2));
+  check("Marker im Editor", (await main.locator(".flag").count()) === 1);
+  await main.click(".flag");
+  await main.selectOption("#format", "portrait");
+  const pull = async (dx, dy) => {
+    const box = await main.locator("#frame").boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await main.mouse.move(x, y);
+    await main.mouse.down();
+    await main.mouse.move(x + dx, y + dy, { steps: 4 });
+    await main.mouse.up();
+  };
+  await pull(60, 0);
+  await main.evaluate(() => { document.getElementById("preview").currentTime = 1; });
+  await sleep(700);
+  await main.click("#add-zoom");
+  await pull(40, 70);
+  await main.evaluate(() => { document.getElementById("preview").currentTime = 2; });
+  await sleep(700);
+  await main.screenshot({ path: "bericht/hochformat.png" });
+  await main.locator("#frame").screenshot({ path: "bericht/vorschau.png" });
+  file = await created(".mp4", () => main.click("#export"), 120);
+  info = probe(file);
+  check("Hochformat mit Zoom exportiert", info.width === 1080 && info.height === 1920 && !info.errors, info);
+  // Dieselbe Stelle in Vorschau und Kopie. Zum Vergleich eine Stelle ohne Zoom, die anders aussehen muss.
+  const alike = (at) => Number(/All:([\d.]+)/.exec(spawnSync("ffmpeg", ["-hide_banner", "-i", "bericht/vorschau.png", "-ss", String(at), "-i", file,
+    "-lavfi", "[0]scale=270:480,format=gray[a];[1]scale=270:480,format=gray[b];[a][b]ssim=shortest=1", "-frames:v", "1", "-f", "null", "-"], { encoding: "utf8" }).stderr)?.[1]);
+  const [near, far] = [alike(2), alike(0.2)];
+  check("Die Kopie sieht aus wie die Vorschau", near > 0.85 && near > far, { near, far });
+
+  const moments = (await main.evaluate(() => window.__TAURI__.core.invoke("list_clips"))).filter((c) => c.auto);
+  const expected = moments.reduce((sum, c) => sum + probe(c.path).seconds, 0);
+  await main.click("#highlight-open");
+  await main.selectOption("#highlight-clips", "1");
+  await main.screenshot({ path: "bericht/highlight.png" });
+  file = await created(".mp4", async () => { await main.click("#highlight-start"); await sleep(8000); memory("Arbeitsspeicher beim Highlight-Video"); }, 300);
+  info = probe(file);
+  check("Highlight-Video mit einem Klick", moments.length === 7 && Math.abs(info.seconds - expected) < 1.5 && !info.errors, { ...info, clips: moments.length, erwartet: expected });
+  await until("wieder in der Bibliothek", 10, () => main.isVisible("#library"));
 
   // ---------- Einstellungen ----------
   await settings();

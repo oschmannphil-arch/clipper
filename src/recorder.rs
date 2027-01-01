@@ -38,12 +38,15 @@ struct Tape {
     pending: Vec<u8>,
     started: Instant,
     game: Option<String>,
+    marks: Vec<f64>,
 }
 
 pub struct FinishedTape {
     pub path: PathBuf,
     pub game: Option<String>,
     pub seconds: u64,
+    /// Markierte Stellen in Sekunden.
+    pub marks: Vec<f64>,
 }
 
 pub struct Recorder {
@@ -146,9 +149,18 @@ impl Recorder {
         let game = self.game();
         let mut tape = self.tape.lock().unwrap();
         if tape.is_none() {
-            *tape = Some(Tape { path, file: None, pending: Vec::new(), started: Instant::now(), game });
+            *tape = Some(Tape { path, file: None, pending: Vec::new(), started: Instant::now(), game, marks: Vec::new() });
         }
         Ok(())
+    }
+
+    /// Merkt sich die jetzige Stelle der laufenden Aufnahme und liefert, die wievielte es ist.
+    // shortcut: nach einem Absturz sind die Marker weg, dann müssten sie neben der Rohdatei liegen.
+    pub fn mark(&self) -> Option<usize> {
+        let mut slot = self.tape.lock().unwrap();
+        let tape = slot.as_mut()?;
+        tape.marks.push(tape.started.elapsed().as_secs_f64());
+        Some(tape.marks.len())
     }
 
     pub fn stop_tape(&self) -> Option<FinishedTape> {
@@ -156,7 +168,7 @@ impl Recorder {
         if let Err(e) = tape.file.as_mut()?.flush() {
             capture::log(&format!("Aufnahme: {e}"));
         }
-        Some(FinishedTape { path: tape.path, game: tape.game, seconds: tape.started.elapsed().as_secs() })
+        Some(FinishedTape { path: tape.path, game: tape.game, seconds: tape.started.elapsed().as_secs(), marks: tape.marks })
     }
 
     fn set(&self, status: Status) {
@@ -340,6 +352,7 @@ impl Recorder {
             }
             None if keyframe => File::create(&tape.path).and_then(|file| {
                 tape.started = Instant::now();
+                tape.marks.fill(0.0);
                 let file = tape.file.insert(BufWriter::new(file));
                 tape.pending = packet.to_vec();
                 file.write_all(header)

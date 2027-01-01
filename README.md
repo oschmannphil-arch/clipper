@@ -18,6 +18,7 @@ Der Installer ist nicht signiert. Zeigt Windows „Der Computer wurde durch Wind
 | F9 | letzte 60 Sekunden speichern |
 | Alt + F8 | Screenshot |
 | Alt + F9 | Aufnahme starten und beenden |
+| Alt + F6 | Stelle in der laufenden Aufnahme markieren |
 | Alt + F7 | letzten Clip auf unter 10 MB verkleinern und für Discord kopieren |
 
 Alle Tasten und Längen lassen sich in den Einstellungen ändern, ebenso wie weit der Puffer zurückreicht. Schließt oder
@@ -47,6 +48,9 @@ Das lässt sich unter „Programm“ ausschalten.
 - Getrennte Tonspuren für Spiel und Discord brauchen Windows 10 ab Version 2004.
 - Mit Speicherlimit löscht clipper eigene Clips endgültig, erst Auto-Clips, dann die ältesten. Favoriten und fremde Dateien bleiben und
   zählen nicht mit.
+- Im Editor machst du aus einem Clip ein Video im Hochformat (1080 × 1920) und zoomst an eine Stelle heran. Welcher Teil zu sehen
+  ist, legst du fest, indem du das Bild in der Vorschau verschiebst.
+- „Highlight-Video“ hängt deine Auto-Clips, alle Clips von heute oder die Favoriten aneinander, höchstens die neuesten 30.
 - „Link erstellen“ lädt den Clip zu litterbox.catbox.moe hoch. Dort kann ihn jeder mit dem Link ansehen,
   nach höchstens 3 Tagen ist er weg.
 - Gibt es eine neue Version, meldet clipper sie als Windows-Benachrichtigung und im Fenster. Das klappt nur,

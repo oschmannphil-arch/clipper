@@ -1,4 +1,4 @@
-import { $, attempt, clock, convertFileSrc, el, invoke, keyName, lengthName, locale, megabytes, playAsBlob, show, t, toast, withJob } from "./common.js";
+import { $, attempt, clock, convertFileSrc, el, fileName, invoke, keyName, lengthName, locale, megabytes, playAsBlob, show, t, toast, withJob } from "./common.js";
 import { edit } from "./editor.js";
 
 let clips = [];
@@ -121,7 +121,7 @@ function card(clip) {
 function fillCard(node, clip) {
   node.clip = clip;
   node.querySelector(".name").textContent = nameOf(clip);
-  node.querySelector(".meta").textContent = [clip.auto && clip.game, megabytes(clip.bytes), ...clip.tags].filter(Boolean).join(", ");
+  node.querySelector(".meta").textContent = [clip.auto && clip.game, megabytes(clip.bytes), clip.marks?.length && t`${clip.marks.length} Marker`, ...clip.tags].filter(Boolean).join(", ");
   node.querySelector(".check").checked = chosen.has(clip.id);
   node.classList.toggle("chosen", chosen.has(clip.id));
   drawStar(node.querySelector(".star"), clip.favorite);
@@ -204,6 +204,47 @@ $("merge").onclick = () => {
   edit(picked, picked.length > 1 ? t("Zusammenschnitt") : t`${nameOf(picked[0])} bearbeitet`);
 };
 confirmTwice($("selection-delete"), async () => { await attempt("delete_clips", { ids: [...chosen] }); refresh(); });
+
+/* Highlight-Video */
+
+const isToday = (clip) => new Date(clip.created).toDateString() === new Date().toDateString();
+const highlights = [
+  [t("Auto-Clips von heute"), (c) => c.auto && isToday(c)],
+  [t("Auto-Clips der letzten 7 Tage"), (c) => c.auto && Date.now() - c.created < 7 * 864e5],
+  [t("Alle Clips von heute"), (c) => c.kind === "clip" && isToday(c)],
+  [t("Favoriten"), (c) => c.favorite],
+];
+// Alle Clips liegen beim Export zugleich im Speicher, in 1440p braucht jeder rund 50 MB.
+const MOST = 30;
+let tune = null;
+
+/** Die Clips der Auswahl `index`, älteste zuerst. */
+const pickHighlights = (index) => videosFor().filter(highlights[index][1]).sort((a, b) => b.created - a.created).slice(0, MOST).reverse();
+
+function drawTune() {
+  $("highlight-song").textContent = tune ? fileName(tune) : t("Ohne Musik");
+}
+$("highlight-open").onclick = async () => {
+  await refresh();
+  const counts = highlights.map((_, i) => pickHighlights(i).length);
+  const first = counts.findIndex((n) => n > 0);
+  if (first < 0) return toast(t("Dafür fehlen noch Clips. Speichere heute welche oder gib deinen besten einen Stern."));
+  $("highlight-clips").replaceChildren(...highlights.map(([label], i) =>
+    el("option", { value: i, disabled: !counts[i], selected: i === first }, `${label} (${counts[i] === MOST ? t`die neuesten ${MOST}` : counts[i]})`)));
+  tune = null;
+  drawTune();
+  $("highlight").showModal();
+};
+$("highlight-music").onclick = async () => { tune = await attempt("pick_music") ?? tune; drawTune(); };
+$("highlight-cancel").onclick = () => $("highlight").close();
+const openHighlights = () => {
+  $("highlight").close();
+  const date = new Date().toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" });
+  return edit(pickHighlights(Number($("highlight-clips").value)), t`Highlights vom ${date}`, tune);
+};
+$("highlight-edit").onclick = openHighlights;
+// Wer das Speichern abbricht, steht mit allen Clips im Editor und kann dort weitermachen.
+$("highlight-start").onclick = async () => { if (await openHighlights()) $("export").click(); };
 
 /** Löschen erst beim zweiten Klick. */
 function confirmTwice(button, action) {

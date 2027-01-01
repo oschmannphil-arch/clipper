@@ -62,6 +62,8 @@ export default {
   "Nimm eine F-Taste oder kombiniere mit Strg oder Alt.": "Use an F key or combine with Ctrl or Alt.",
   "Ton für {}": "Sound for {}", "Ganzer Ton": "All sound", "Nur Spiel": "Game only", "Spiel und Mikrofon": "Game and microphone",
   "Aufnahme starten und beenden": "Start and stop recording",
+  "Stelle in der Aufnahme markieren": "Mark a moment in the recording",
+  "Den Marker siehst du später im Editor und springst mit einem Klick hin.": "The marker shows up in the editor later, and one click takes you there.",
   "Letzten Clip für Discord kopieren": "Copy last clip for Discord",
   "Verkleinert ihn auf unter 10 MB und legt ihn in die Zwischenablage.": "Shrinks it to under 10 MB and puts it on the clipboard.",
 
@@ -130,6 +132,14 @@ export default {
   "Wähle mindestens ein Video aus.": "Select at least one video.", "Zusammenschnitt": "Montage", "In den Papierkorb?": "Move to recycle bin?",
   "{} bearbeitet": "{} edited", "{} klein": "{} small",
 
+  "{} Marker": "{} markers",
+  "Highlight-Video": "Highlight video",
+  "Hängt die Clips in der Reihenfolge aneinander, in der sie entstanden sind. Die Originale bleiben, wie sie sind.": "Joins the clips in the order they were made. The originals stay as they are.",
+  "Auto-Clips von heute": "Today's auto clips", "Auto-Clips der letzten 7 Tage": "Auto clips from the last 7 days", "Alle Clips von heute": "All of today's clips",
+  "die neuesten {}": "the newest {}", "Musik wählen": "Choose music", "Ohne Musik": "No music", "Erst bearbeiten": "Edit first", "Video erstellen": "Create video",
+  "Dafür fehlen noch Clips. Speichere heute welche oder gib deinen besten einen Stern.": "There are no clips for this yet. Save some today or give your best ones a star.",
+  "Highlights vom {}": "Highlights from {}",
+
   // Wiedergabe und Teilen
   "Name": "Name", "Tags": "Tags", "Tags, mit Komma getrennt": "Tags, separated by commas",
   "Bearbeiten": "Edit", "Kopieren": "Copy", "Unter 10 MB": "Under 10 MB", "Link erstellen": "Create link", "Im Ordner zeigen": "Show in folder",
@@ -146,6 +156,12 @@ export default {
   "Abschnitt kürzen": "Trim section", "Anfang": "Start", "Ende": "End",
   "Clip anhängen": "Append clip", "Nach vorn": "Move forward", "Nach hinten": "Move back", "Abschnitt entfernen": "Remove section",
   "Stell die Vorschau an die Stelle, an der du teilen willst.": "Move the preview to where you want to split.",
+  "Vorschau. Die Pfeiltasten verschieben den Ausschnitt.": "Preview. The arrow keys move the visible part.",
+  "Marker bei {}": "Marker at {}",
+  "Format": "Format", "Wie das Original": "Same as the original", "Hochformat (TikTok, Shorts, Reels)": "Vertical (TikTok, Shorts, Reels)",
+  "Zieh das Bild zur Seite, bis das Wichtige zu sehen ist.": "Drag the picture sideways until the important part is visible.",
+  "Zoom": "Zoom", "Hier heranzoomen": "Zoom in here", "Stärke": "Strength",
+  "Zieh das Bild, bis die richtige Stelle zu sehen ist.": "Drag the picture until the right spot is visible.",
   "Text": "Text", "Text einfügen": "Add text", "Dein Text": "Your text", "Position": "Position", "Oben": "Top", "Mitte": "Middle", "Unten": "Bottom", "Von": "From", "bis": "to",
   "Musik": "Music", "Datei wählen": "Choose file", "Läuft unter dem ganzen Video.": "Plays under the whole video.",
   "Lautstärke": "Volume", "Spiel": "Game", "Discord": "Discord", "Hörst du erst in der gespeicherten Kopie.": "You'll only hear this in the saved copy.",

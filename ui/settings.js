@@ -289,6 +289,8 @@ function draw() {
     section(t("Tasten"),
       ...shortcutRows(s),
       optionalKey(t("Aufnahme starten und beenden"), s.record_key, (record_key) => change({ record_key })),
+      optionalKey(t("Stelle in der Aufnahme markieren"), s.mark_key, (mark_key) => change({ mark_key }), {},
+        t("Den Marker siehst du später im Editor und springst mit einem Klick hin.")),
       optionalKey(t("Screenshot"), s.screenshot_key, (screenshot_key) => change({ screenshot_key })),
       optionalKey(t("Letzten Clip für Discord kopieren"), s.share_key, (share_key) => change({ share_key }), {},
         t("Verkleinert ihn auf unter 10 MB und legt ihn in die Zwischenablage."))),

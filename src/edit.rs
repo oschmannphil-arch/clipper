@@ -18,6 +18,13 @@ pub struct Segment {
     pub end: f64,
     /// 1 = normal, 0,5 = halbe Geschwindigkeit.
     pub speed: f64,
+    /// Welcher Teil im Hochformat zu sehen ist, von 0 = ganz links bis 1 = ganz rechts.
+    #[serde(default = "middle")]
+    pub focus: f64,
+}
+
+pub fn middle() -> f64 {
+    0.5
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -37,6 +44,19 @@ pub struct Text {
     pub position: Position,
 }
 
+/// Zoomt für einen Moment heran.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Zoom {
+    /// Sekunden im fertigen Video.
+    pub start: f64,
+    pub end: f64,
+    /// 2 = doppelt so groß.
+    pub factor: f64,
+    /// Lage des Ausschnitts, von 0 = links oben bis 1 = rechts unten.
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Music {
     pub path: PathBuf,
@@ -49,6 +69,11 @@ pub struct Project {
     pub segments: Vec<Segment>,
     #[serde(default)]
     pub texts: Vec<Text>,
+    #[serde(default)]
+    pub zooms: Vec<Zoom>,
+    /// Hochformat 9:16 fürs Handy.
+    #[serde(default)]
+    pub portrait: bool,
     pub music: Option<Music>,
     /// Lautstärke von Spiel, Mikrofon und Discord. `None` nimmt den fertigen Mix.
     pub volumes: Option<[f64; 3]>,
@@ -62,9 +87,13 @@ impl Project {
     }
 
     fn check(&self) -> Result<(), String> {
-        let ok = |s: &Segment| s.start >= 0.0 && s.end - s.start >= 0.05 && (0.1..=8.0).contains(&s.speed);
+        let part = |v: f64| (0.0..=1.0).contains(&v);
+        let ok = |s: &Segment| s.start >= 0.0 && s.end - s.start >= 0.05 && (0.1..=8.0).contains(&s.speed) && part(s.focus);
         if self.segments.is_empty() || !self.segments.iter().all(ok) {
             return Err(t("Das Projekt enthält keinen brauchbaren Abschnitt.", "The project has no usable section.").into());
+        }
+        if !self.zooms.iter().all(|z| (1.0..=10.0).contains(&z.factor) && part(z.x) && part(z.y)) {
+            return Err(t("Ein Zoom hat ungültige Werte.", "A zoom has invalid values.").into());
         }
         if self.max_mb.is_some_and(|mb| !(1.0..=10_000.0).contains(&mb)) {
             return Err(t("Die Zielgröße muss mindestens 1 MB sein.", "The target size must be at least 1 MB.").into());
@@ -136,16 +165,48 @@ fn tempo(speed: f64) -> String {
     chain + &format!("atempo={rest:.6}")
 }
 
+/// So lange dauert das Heran- und wieder Wegzoomen. Die Vorschau in `ui/editor.js` rechnet genauso.
+const GLIDE: f64 = 0.25;
+
+/// Ausdrücke für `zoompan`: Stärke und Lage zur Zeit `it`. `from` ist der Anfang des Abschnitts im fertigen Video.
+fn zoom_at(zooms: &[Zoom], from: f64, length: f64) -> Option<(String, String, String)> {
+    let mut found = None;
+    // Rückwärts, damit bei Überschneidungen wie in der Vorschau der erste gewinnt.
+    for zoom in zooms.iter().rev().filter(|z| z.start.max(from) < z.end.min(from + length)) {
+        let (factor, x, y) = found.unwrap_or(("1".into(), "0".into(), "0".into()));
+        let (start, end) = (zoom.start - from, zoom.end - from);
+        let now = format!("between(it,{start:.3},{end:.3})");
+        found = Some((
+            format!("if({now},1+{:.3}*clip(min(it{:+.3},{end:.3}-it)/{GLIDE},0,1),{factor})", zoom.factor - 1.0, -start),
+            format!("if({now},{:.4},{x})", zoom.x),
+            format!("if({now},{:.4},{y})", zoom.y),
+        ));
+    }
+    found
+}
+
 fn graph(project: &Project, infos: &[Info], (w, h): (u32, u32), fps: f64) -> String {
     let mut g = String::new();
+    let mut from = 0.0;
     for (i, (segment, info)) in project.segments.iter().zip(infos).enumerate() {
-        g += &format!(
-            "[{i}:v]setpts=(PTS-STARTPTS)/{:.6},scale={w}:{h}:force_original_aspect_ratio=decrease,\
-             pad={w}:{h}:-1:-1,setsar=1,fps={fps:.3},format=yuv420p[v{i}];",
-            segment.speed
-        );
-        let out = format!("asetpts=PTS-STARTPTS,{},aresample=48000,aformat=channel_layouts=stereo", tempo(segment.speed));
         let length = (segment.end - segment.start) / segment.speed;
+        let crop = format!("crop='min(iw,ih*{w}/{h})':'min(ih,iw*{h}/{w})':'(iw-ow)*{:.4}':'(ih-oh)/2'", segment.focus);
+        let picture = match (zoom_at(&project.zooms, from, length), project.portrait) {
+            // Erst zuschneiden und dann skalieren, sonst wird der Zoom bei kleinen Kopien unscharf.
+            (Some((factor, x, y)), portrait) => {
+                let shape = if portrait { crop } else { format!("pad='max(iw,ih*{w}/{h})':'max(ih,iw*{h}/{w})':-1:-1") };
+                format!(
+                    "{shape},fps={fps:.3},zoompan=z='{factor}':x='(iw-iw/zoom)*{x}':y='(ih-ih/zoom)*{y}':d=1:s={w}x{h}:fps={fps:.3}"
+                )
+            }
+            (None, true) => format!("{crop},scale={w}:{h},fps={fps:.3}"),
+            (None, false) => {
+                format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:-1:-1,fps={fps:.3}")
+            }
+        };
+        g += &format!("[{i}:v]setpts=(PTS-STARTPTS)/{:.6},{picture},setsar=1,format=yuv420p[v{i}];", segment.speed);
+        from += length;
+        let out = format!("asetpts=PTS-STARTPTS,{},aresample=48000,aformat=channel_layouts=stereo", tempo(segment.speed));
         // Bild und Ton jedes Abschnitts genau gleich lang, sonst wandert der Ton über die Schnitte hinweg.
         let fit = format!("apad,atrim=0:{length:.6}[a{i}];");
         g += &match (info.audio_tracks, project.volumes) {
@@ -171,9 +232,9 @@ fn graph(project: &Project, infos: &[Info], (w, h): (u32, u32), fps: f64) -> Str
         };
         // Text und Schrift liegen als Dateien im Arbeitsordner, damit kein Zeichen den Filter stört.
         g += &format!(
-            ";[{last}]drawtext=fontfile=font.ttf:textfile=text{i}.txt:expansion=none:fontsize=h/13:fontcolor=white:\
+            ";[{last}]drawtext=fontfile=font.ttf:textfile=text{i}.txt:expansion=none:fontsize='min(w,h)/13':fontcolor=white:\
              borderw={}:bordercolor=black@0.7:x=(w-text_w)/2:y={y}:enable='between(t,{:.3},{:.3})'[text{i}]",
-            (h / 240).max(1),
+            (w.min(h) / 240).max(1),
             text.start,
             text.end
         );
@@ -194,8 +255,8 @@ fn graph(project: &Project, infos: &[Info], (w, h): (u32, u32), fps: f64) -> Str
     g
 }
 
-/// Videobitrate und Bildhöhe, mit denen `seconds` in `max_mb` passen.
-fn budget(max_mb: f64, seconds: f64, height: u32) -> Result<(u32, u32, u32), String> {
+/// Videobitrate und kürzere Bildseite, mit denen `seconds` in `max_mb` passen.
+fn budget(max_mb: f64, seconds: f64, short: u32) -> Result<(u32, u32, u32), String> {
     let total = max_mb * 8000.0 * 0.96 / seconds;
     let audio = if total > 1500.0 { 128 } else { 64 };
     let video = total - audio as f64;
@@ -207,9 +268,9 @@ fn budget(max_mb: f64, seconds: f64, height: u32) -> Result<(u32, u32, u32), Str
         701..=1500 => 480,
         1501..=4000 => 720,
         4001..=12000 => 1080,
-        _ => height,
+        _ => short,
     };
-    Ok((video as u32, audio, height.min(limit)))
+    Ok((video as u32, audio, short.min(limit)))
 }
 
 /// Laufender Export, damit er sich abbrechen lässt.
@@ -270,7 +331,7 @@ pub fn render(
     let paths = project.segments.iter().map(|s| find(&s.clip)).collect::<Result<Vec<_>, _>>()?;
     let infos = paths.iter().map(|p| info(p)).collect::<Result<Vec<_>, _>>()?;
     let seconds = project.seconds();
-    let (width, height) = (infos[0].width, infos[0].height);
+    let (width, height) = if project.portrait { (1080, 1920) } else { (infos[0].width, infos[0].height) };
     let fps = infos.iter().map(|i| i.fps).fold(0.0, f64::max).clamp(10.0, 120.0);
 
     let work = out.with_extension("work");
@@ -285,6 +346,9 @@ pub fn render(
             background(&mut cmd);
             cmd.current_dir(&work);
             for (segment, path) in project.segments.iter().zip(&paths) {
+                if paths.len() > 3 {
+                    cmd.args(["-threads", "1"]); // Jeder Thread hält eigene Bilder, bei 30 Clips wären das mehrere GB
+                }
                 cmd.args(["-ss", &format!("{:.6}", segment.start), "-t", &format!("{:.6}", segment.end - segment.start)]);
                 cmd.arg("-i").arg(path);
             }
@@ -307,11 +371,13 @@ pub fn render(
         };
 
         // Zwei Durchgänge treffen die Größe genau. Reicht es knapp nicht, noch einmal mit weniger.
+        let short = width.min(height);
         let mut factor = 1.0;
         for _ in 0..4 {
-            let (video, audio, new_height) = budget(max_mb * factor, seconds, height)?;
-            let size = ((width as u64 * new_height as u64 / height as u64) as u32 & !1, new_height & !1);
-            let fps = if new_height <= 480 { fps.min(30.0) } else { fps.min(60.0) };
+            let (video, audio, new_short) = budget(max_mb * factor, seconds, short)?;
+            let scaled = |side: u32| (side as u64 * new_short as u64 / short as u64) as u32 & !1;
+            let size = (scaled(width), scaled(height));
+            let fps = if new_short <= 480 { fps.min(30.0) } else { fps.min(60.0) };
             let video = format!("{video}k");
             let mut first = base(size, fps);
             first.args(["-preset", "medium", "-b:v", &video, "-pass", "1", "-passlogfile", "pass", "-f", "null", "-"]);
@@ -374,11 +440,13 @@ mod tests {
         make("-f lavfi -i testsrc2=s=320x240:r=30 -t 2", "stumm.mp4");
         make("-f lavfi -i sine=880 -t 1", "musik.wav");
 
-        let segment = |clip: &str, start, end, speed| Segment { clip: clip.into(), start, end, speed };
+        let segment = |clip: &str, start, end, speed| Segment { clip: clip.into(), start, end, speed, focus: 0.5 };
         let mut project = Project {
             title: "Test".into(),
             segments: vec![segment("a b.mp4", 1.0, 3.0, 1.0), segment("stumm.mp4", 0.0, 1.0, 0.25)],
             texts: vec![Text { text: "Ä 'Zitat': 100% \\ ;[x]".into(), start: 0.0, end: 2.0, position: Position::Top }],
+            zooms: Vec::new(),
+            portrait: false,
             music: Some(Music { path: dir.join("musik.wav"), volume: 0.5 }),
             volumes: Some([1.0, 0.0, 0.5]),
             max_mb: None,
@@ -402,6 +470,65 @@ mod tests {
         project.segments[0].end = 0.0;
         assert!(render(&project, find, &out, &Job::default(), &|_| {}).is_err());
         assert!(!dir.join("fertig.work").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Vier Farbfelder nebeneinander zeigen, welcher Teil des Bildes in der Kopie landet.
+    #[test]
+    fn portrait_and_zoom_show_the_chosen_part() {
+        let dir = std::env::temp_dir().join(format!("clipper-zoom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bars = "color=red:s=160x360:r=30[a];color=lime:s=160x360:r=30[b];color=blue:s=160x360:r=30[c];color=white:s=160x360:r=30[d];[a][b][c][d]hstack=4";
+        let made = ffmpeg("-y -filter_complex").arg(bars).args(["-t", "4"]).arg(dir.join("farben.mp4")).status().unwrap();
+        assert!(made.success());
+        let out = dir.join("fertig.part");
+        let segment = |start, end, focus| Segment { clip: "farben.mp4".into(), start, end, speed: 1.0, focus };
+        let zoom = |start, end, x| Zoom { start, end, factor: 4.0, x, y: 0.5 };
+        let project = |portrait, segments, zooms, max_mb| Project {
+            title: "Test".into(), segments, texts: Vec::new(), zooms, portrait, music: None, volumes: None, max_mb,
+        };
+        // Farbe links, in der Mitte und rechts im Bild zur Zeit `at`
+        let colours = |at: f64| -> Vec<&'static str> {
+            let mut cmd = ffmpeg("-ss");
+            cmd.arg(at.to_string()).arg("-i").arg(&out);
+            let raw = cmd.args("-frames:v 1 -vf scale=9:1:flags=area -f rawvideo -pix_fmt rgb24 -".split(' ')).output().unwrap().stdout;
+            [1, 4, 7].map(|x| match [raw[x * 3] > 128, raw[x * 3 + 1] > 128, raw[x * 3 + 2] > 128] {
+                [true, false, false] => "rot",
+                [false, true, false] => "grün",
+                [false, false, true] => "blau",
+                [true, true, true] => "weiß",
+                _ => "gemischt",
+            }).to_vec()
+        };
+        let export = |project: &Project| {
+            render(project, |clip| Ok(dir.join(clip)), &out, &Job::default(), &|_| {}).unwrap();
+            let info = info(&out).unwrap();
+            (info.width, info.height, (info.seconds * 10.0).round() / 10.0)
+        };
+
+        // Hochformat: 202 der 640 Pixel Breite, erst ganz links und dann ganz rechts.
+        let tall = project(true, vec![segment(0.0, 1.0, 0.0), segment(1.0, 2.0, 1.0)], Vec::new(), None);
+        assert_eq!(export(&tall), (1080, 1920, 2.0));
+        assert_eq!((colours(0.5)[0], colours(1.5)[2]), ("rot", "weiß"));
+        // Klein gerechnet zählt die kürzere Seite.
+        assert_eq!(export(&Project { max_mb: Some(1.0), ..tall }), (720, 1280, 2.0));
+
+        // Der Zoom liegt über dem Schnitt und darf dort nicht neu anfangen.
+        let wide = project(false, vec![segment(0.0, 2.0, 0.5), segment(2.0, 4.0, 0.5)], vec![zoom(1.0, 3.0, 1.0), zoom(3.5, 4.0, 0.0)], None);
+        assert_eq!(export(&wide), (640, 360, 4.0));
+        assert_eq!((colours(0.5)[0], colours(0.5)[2]), ("rot", "weiß"));
+        for at in [1.5, 1.95, 2.05, 2.5] {
+            assert_eq!(colours(at), ["weiß"; 3], "{at}");
+        }
+        assert_eq!((colours(3.2)[0], colours(3.75)), ("rot", vec!["rot"; 3]));
+
+        // Beides zusammen: im Hochformat ganz rechts und dort noch einmal nach links.
+        let both = project(true, vec![segment(0.0, 2.0, 1.0)], vec![zoom(0.0, 2.0, 0.0)], None);
+        assert_eq!(export(&both), (1080, 1920, 2.0));
+        assert_eq!(colours(1.0), ["blau"; 3]);
+
+        let bad = project(false, vec![segment(0.0, 1.0, 0.5)], vec![zoom(0.0, 1.0, 7.0)], None);
+        assert!(render(&bad, |clip| Ok(dir.join(clip)), &out, &Job::default(), &|_| {}).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

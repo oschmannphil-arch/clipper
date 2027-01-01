@@ -40,6 +40,9 @@ struct Meta {
     own: bool,
     /// Ohne Tastendruck entstanden.
     auto: bool,
+    /// Während der Aufnahme markierte Stellen in Sekunden.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    marks: Vec<f64>,
 }
 
 type Index = BTreeMap<String, Meta>;
@@ -80,6 +83,7 @@ pub struct Clip {
     pub favorite: bool,
     tags: Vec<String>,
     auto: bool,
+    marks: Vec<f64>,
     pub bytes: u64,
     /// Millisekunden seit 1970, wie `Date` in JavaScript sie erwartet.
     created: u64,
@@ -135,6 +139,7 @@ fn collect(dir: &Path, game: Option<&str>, index: &Index, clips: &mut Vec<Clip>)
             favorite: known.favorite,
             tags: known.tags,
             auto: known.auto,
+            marks: known.marks,
             own: known.own,
             bytes: meta.len(),
             created: created.map_or(0, |t| t.as_millis() as u64),
@@ -397,8 +402,9 @@ pub fn write_clip(ts: &[Chunk], sound: Sound, out: &Path) -> Result<(), String> 
 }
 
 /// Wandelt eine fertige Aufnahme um. Die Rohdatei verschwindet erst, wenn das geklappt hat.
-pub fn add_tape(dir: &Path, tape: &Path, game: Option<&str>) -> Result<String, String> {
-    let id = add(dir, game, None, Kind::Recording, |out| {
+pub fn add_tape(dir: &Path, tape: &Path, game: Option<&str>, marks: Vec<f64>) -> Result<String, String> {
+    let meta = Meta { kind: Kind::Recording, own: true, marks, ..Meta::default() };
+    let id = add_as(dir, game, None, meta, |out| {
         let status = remux(tape.as_os_str(), Sound::All, out).status().map_err(|e| e.to_string())?;
         status.success().then_some(()).ok_or_else(write_failed)
     })?;
@@ -411,7 +417,7 @@ pub fn rescue_tapes(dir: &Path) {
     for entry in std::fs::read_dir(dir.join(TAPES)).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.to_string_lossy().ends_with(crate::recorder::TAPE_SUFFIX) {
-            match add_tape(dir, &path, None) {
+            match add_tape(dir, &path, None, Vec::new()) {
                 Ok(id) => log(&format!("Aufnahme gerettet: {id}")),
                 Err(e) => log(&format!("Aufnahme {} nicht gerettet: {e}", path.display())),
             }

@@ -34,6 +34,7 @@
     <div id="toolbar">
       <input id="search" type="search" placeholder="Name, Spiel oder Tag suchen" aria-label="Clips durchsuchen">
       <div id="tags"></div>
+      <button id="highlight-open">Highlight-Video</button>
       <label class="inline">Sortieren
         <select id="sort">
           <option value="date">Neueste zuerst</option>
@@ -63,8 +64,10 @@
     <div class="editor-body">
       <div class="editor-left">
         <div id="screen">
-          <video id="preview"></video>
-          <div id="preview-texts"></div>
+          <div id="frame" tabindex="0" role="group" aria-label="Vorschau. Die Pfeiltasten verschieben den Ausschnitt.">
+            <video id="preview"></video>
+            <div id="preview-texts"></div>
+          </div>
           <audio id="preview-music" loop></audio>
         </div>
         <div class="transport">
@@ -83,11 +86,26 @@
           <div id="trim-range"></div>
           <input id="trim-start" type="range" step="0.01" min="0" aria-label="Anfang">
           <input id="trim-end" type="range" step="0.01" min="0" aria-label="Ende">
+          <div id="flags"></div>
           <div id="playhead"></div>
         </div>
         <div id="sequence"></div>
       </div>
       <aside id="tools">
+        <section>
+          <h2>Format</h2>
+          <select id="format" aria-label="Format">
+            <option value="">Wie das Original</option>
+            <option value="portrait">Hochformat (TikTok, Shorts, Reels)</option>
+          </select>
+          <p id="format-hint" class="hint">Zieh das Bild zur Seite, bis das Wichtige zu sehen ist.</p>
+        </section>
+        <section>
+          <h2>Zoom</h2>
+          <div id="zooms"></div>
+          <p id="zoom-hint" class="hint">Zieh das Bild, bis die richtige Stelle zu sehen ist.</p>
+          <button id="add-zoom">Hier heranzoomen</button>
+        </section>
         <section>
           <h2>Text</h2>
           <div id="texts"></div>
@@ -158,6 +176,21 @@
   <footer>
     <button id="link-cancel" class="quiet">Abbrechen</button>
     <button id="link-start" class="primary">Hochladen</button>
+  </footer>
+</dialog>
+
+<dialog id="highlight" aria-labelledby="highlight-title">
+  <h2 id="highlight-title">Highlight-Video</h2>
+  <p>Hängt die Clips in der Reihenfolge aneinander, in der sie entstanden sind. Die Originale bleiben, wie sie sind.</p>
+  <label class="inline">Clips <select id="highlight-clips"></select></label>
+  <div class="pair">
+    <button id="highlight-music">Musik wählen</button>
+    <span id="highlight-song" class="hint"></span>
+  </div>
+  <footer>
+    <button id="highlight-cancel" class="quiet">Abbrechen</button>
+    <button id="highlight-edit">Erst bearbeiten</button>
+    <button id="highlight-start" class="primary">Video erstellen</button>
   </footer>
 </dialog>
 

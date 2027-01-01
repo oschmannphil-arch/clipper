@@ -42,6 +42,7 @@ const words = { Ctrl: t("Strg"), Shift: t("Umschalt"), Super: "Win", Space: t("L
 export const keyName = (keys) => keys.split("+").map((k) => words[k] ?? k.replace(/^(Key|Digit)/, "")).join(" + ");
 
 export const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+export const fileName = (path) => path.split(/[\\/]/).pop();
 export const megabytes = (bytes) => {
   const mb = bytes / 1e6;
   if (mb >= 1000) return `${(mb / 1000).toLocaleString(locale, { maximumFractionDigits: 1 })} GB`;
