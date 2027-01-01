@@ -417,7 +417,7 @@ try {
   const good = (seen, color) => seen.colors.endsWith(color.repeat(10)) && !/[gs]/.test(seen.colors) && seen.fresh > 10 && seen.standbild < 3;
 
   // Das Spiel öffnet ein neues Fenster und lässt das alte stehen: Die Aufnahme des alten zeigt für immer das Menü.
-  let at = await stage("Altes Fenster", "flip", "neufenster-oben", 50, 170);
+  let at = await stage("Altes Fenster", "flip", "neufenster-oben", 50, 400);
   check("Ein normales Spiel nimmt clipper aus seinem Fenster auf", ways().at(-1) === "Window", ways());
   await buffered(8);
   let seen = view(await created(".mp4", () => press("F8")));
@@ -437,6 +437,25 @@ try {
   // Jetzt kommt das Bild vom Bildschirm. Was sich davor schiebt, darf trotzdem nirgends landen.
   const discord = path.resolve("Discord.exe");
   fs.copyFileSync("spiel.exe", discord);
+  /** Stellt „Was aufnehmen“ um und leert den Puffer. */
+  const choose = async (kind) => {
+    await main.evaluate(async (source) => {
+      const { invoke } = window.__TAURI__.core;
+      await invoke("set_settings", { settings: { ...(await invoke("state")).settings, source } });
+      await invoke("set_paused", { paused: true });
+      await new Promise((done) => setTimeout(done, 1000));
+      await invoke("set_paused", { paused: false });
+    }, { kind });
+    await until(`Quelle ${kind}`, 40, async () => { const s = await state(); return s.status.state === "recording" && s.buffered >= 5; });
+  };
+  const visitor = spawn(discord, ["fremd", "voll", "aktiv", "60"], { stdio: "ignore" });
+  await sleep(6000);
+  seen = view(await created(".mp4", () => press("F8")));
+  check("Mit „Spiel, sonst Hauptbildschirm“ läuft es weiter, und Discord ist dabei", /r.*g{15}$/.test(seen.colors) && (await state()).status.state === "recording", seen);
+  visitor.kill();
+  await sleep(500);
+  front("Altes Fenster");
+  await choose("game");
   for (const size of ["voll", "teil"]) {
     const taping = size === "voll";
     if (taping) { press("Alt", "F9"); await sleep(5000); }
@@ -463,6 +482,7 @@ try {
     seen = view(tape);
     check("In der Aufnahme ist Discord nicht zu sehen, und der Ton passt zum Bild", !/[gs]/.test(seen.colors) && Math.abs(ends[0] - ends[1]) < 1.5 && ends[0] > 15, { ...seen, ends });
   }
+  await choose("auto");
   // Schließt sich das Spiel, liegt dort sofort der Desktop.
   press("Alt", "F9");
   await sleep(5000);

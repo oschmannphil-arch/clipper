@@ -265,7 +265,8 @@ impl Recorder {
             // und Größe. Und eine laufende Aufnahme soll kein Fensterwechsel zerteilen.
             let stable = before == now;
             before = now.clone();
-            let over = now.as_ref().is_some_and(sources::covered);
+            // Mit „Spiel, sonst Hauptbildschirm“ soll der Bildschirm ja mit drauf.
+            let over = source != Source::Auto && now.as_ref().is_some_and(sources::covered);
             // Eigene Funktion, damit die Sperre vor der Pause weg ist. Wer das Ziel wissen will, hielt sonst
             // so lange den Puffer an, und der Aufnahme fehlten Bilder.
             if stable && self.retarget(now) {

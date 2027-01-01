@@ -2,12 +2,12 @@
 export default [
   { version: "1.5.4", changes: [
     "Hängt das Bild eines Spiels oder bleibt es schwarz, merkt clipper das und nimmt von selbst den Bildschirm auf. Auto-Clips sehen dann auch wieder das richtige Bild.",
-    "Schiebt sich dabei Discord oder ein anderes Fenster vor das Spiel, macht die Aufnahme Pause. Im Clip landet nur das Spiel.",
+    "Schiebt sich dabei Discord oder ein anderes Fenster vor das Spiel, macht die Aufnahme mit „Nur wenn ein Spiel läuft“ Pause. Mit „Spiel, sonst Hauptbildschirm“ läuft sie weiter, und du siehst das Fenster im Clip.",
     "Vor dem Speichern sieht clipper nach, ob das Bild stimmt. Schwarze und hängende Clips, Aufnahmen und Screenshots gibt es nicht mehr, dafür sagt clipper, was hilft.",
     "Im exklusiven Vollbild landet nicht mehr der Desktop oder ein schwarzes Bild im Clip. clipper sagt, woran es liegt, und behebt es oft mit einem Klick.",
   ], en: [
     "If the picture of a game freezes or stays black, clipper notices and records the display instead. Auto clips then see the right picture again, too.",
-    "If Discord or another window then covers the game, the recording pauses. Only the game ends up in the clip.",
+    "If Discord or another window then covers the game, the recording pauses with “Only while a game is running”. With “Game, otherwise main display” it keeps going and the window is in the clip.",
     "Before saving, clipper checks that the picture is right. No more black or frozen clips, recordings and screenshots, instead clipper tells you what helps.",
     "In exclusive fullscreen, clips no longer contain the desktop or a black picture. clipper tells you the cause and can often fix it with one click.",
   ] },

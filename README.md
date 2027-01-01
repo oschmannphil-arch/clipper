@@ -36,7 +36,8 @@ Das lässt sich unter „Programm“ ausschalten.
 - Spiele erkennt clipper am Installationsordner (Steam, Epic, Riot und andere) oder daran, dass sie den
   ganzen Bildschirm füllen. Fehlt eins, trag die Programmdatei unter „Eigene Spiele“ ein.
 - Hängt das Fenster eines Spiels in der Aufnahme oder bleibt es schwarz, nimmt clipper den Bildschirm auf. Liegt dann etwas anderes vor dem
-  Spiel, macht die Aufnahme Pause. Ein kleines Fenster, das weniger als ein Viertel verdeckt, ist dabei im Clip zu sehen.
+  Spiel, macht die Aufnahme mit „Nur wenn ein Spiel läuft“ Pause, außer es verdeckt weniger als ein Viertel. Mit „Spiel, sonst
+  Hauptbildschirm“ läuft sie weiter und zeigt das Fenster mit.
 - Vor dem Speichern vergleicht clipper das Bild. Ist es schwarz oder hängt es, speichert clipper nichts oder lässt das hängende Ende weg und sagt das.
 - Im exklusiven Vollbild malt ein Spiel an Windows vorbei. clipper nimmt es dann nicht auf und nennt den Grund im Fenster. Meistens ist es der
   Windows-Haken „Vollbildoptimierungen deaktivieren“, den clipper auf Klick wegnimmt. Sonst hilft „Randlos“ (Borderless) im Spiel.
