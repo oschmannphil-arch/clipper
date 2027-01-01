@@ -42,6 +42,13 @@ pub struct Text {
     pub start: f64,
     pub end: f64,
     pub position: Position,
+    /// Kleiner als 1, wenn der Text sonst nicht in die Breite passt.
+    #[serde(default = "full")]
+    pub scale: f64,
+}
+
+fn full() -> f64 {
+    1.0
 }
 
 /// Zoomt für einen Moment heran.
@@ -156,6 +163,9 @@ fn parse_info(text: &str) -> Info {
 
 /// atempo kann höchstens halbieren, langsamer geht nur in mehreren Schritten.
 fn tempo(speed: f64) -> String {
+    if speed == 1.0 {
+        return "anull".into(); // atempo verschluckt am Anfang 21 ms, das hört man an jedem Schnitt
+    }
     let mut rest = speed;
     let mut chain = String::new();
     while rest < 0.5 {
@@ -188,24 +198,30 @@ fn zoom_at(zooms: &[Zoom], from: f64, length: f64) -> Option<(String, String, St
 fn graph(project: &Project, infos: &[Info], (w, h): (u32, u32), fps: f64) -> String {
     let mut g = String::new();
     let mut from = 0.0;
+    // Das ungerundete Seitenverhältnis, sonst bleibt in kleinen Kopien eine schwarze Linie am Rand.
+    let (a, b) = if project.portrait { (9, 16) } else { (infos[0].width, infos[0].height) };
     for (i, (segment, info)) in project.segments.iter().zip(infos).enumerate() {
         let length = (segment.end - segment.start) / segment.speed;
-        let crop = format!("crop='min(iw,ih*{w}/{h})':'min(ih,iw*{h}/{w})':'(iw-ow)*{:.4}':'(ih-oh)/2'", segment.focus);
-        let picture = match (zoom_at(&project.zooms, from, length), project.portrait) {
-            // Erst zuschneiden und dann skalieren, sonst wird der Zoom bei kleinen Kopien unscharf.
-            (Some((factor, x, y)), portrait) => {
-                let shape = if portrait { crop } else { format!("pad='max(iw,ih*{w}/{h})':'max(ih,iw*{h}/{w})':-1:-1") };
-                format!(
-                    "{shape},fps={fps:.3},zoompan=z='{factor}':x='(iw-iw/zoom)*{x}':y='(ih-ih/zoom)*{y}':d=1:s={w}x{h}:fps={fps:.3}"
-                )
-            }
-            (None, true) => format!("{crop},scale={w}:{h},fps={fps:.3}"),
-            (None, false) => {
-                format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:-1:-1,fps={fps:.3}")
-            }
+        let shape = if project.portrait {
+            format!("crop='min(iw,ih*{a}/{b})':'min(ih,iw*{b}/{a})':'(iw-ow)*{:.4}':'(ih-oh)/2'", segment.focus)
+        } else {
+            format!("pad='max(iw,ih*{a}/{b})':'max(ih,iw*{b}/{a})':-1:-1")
         };
-        g += &format!("[{i}:v]setpts=(PTS-STARTPTS)/{:.6},{picture},setsar=1,format=yuv420p[v{i}];", segment.speed);
+        let picture = match zoom_at(&project.zooms, from, length) {
+            // Erst zuschneiden und dann skalieren, sonst wird der Zoom bei kleinen Kopien unscharf.
+            Some((factor, x, y)) => format!(
+                "{shape},fps={fps:.3},zoompan=z='{factor}':x='(iw-iw/zoom)*{x}':y='(ih-ih/zoom)*{y}':d=1:s={w}x{h}:fps={fps:.3}"
+            ),
+            None => format!("{shape},scale={w}:{h},fps={fps:.3}"),
+        };
+        // Ganze Bilder, gezählt ab Anfang des Videos, sonst wird jeder Abschnitt etwas zu lang.
+        let frames = (((from + length) * fps).round() - (from * fps).round()).max(1.0);
+        g += &format!(
+            "[{i}:v]setpts=(PTS-STARTPTS)/{:.6},{picture},tpad=stop=-1:stop_mode=clone,trim=end_frame={frames},setsar=1,format=yuv420p[v{i}];",
+            segment.speed
+        );
         from += length;
+        let length = frames / fps;
         let out = format!("asetpts=PTS-STARTPTS,{},aresample=48000,aformat=channel_layouts=stereo", tempo(segment.speed));
         // Bild und Ton jedes Abschnitts genau gleich lang, sonst wandert der Ton über die Schnitte hinweg.
         let fit = format!("apad,atrim=0:{length:.6}[a{i}];");
@@ -230,12 +246,11 @@ fn graph(project: &Project, infos: &[Info], (w, h): (u32, u32), fps: f64) -> Str
             Position::Middle => "(h-text_h)/2",
             Position::Bottom => "h*0.92-text_h",
         };
-        // Lange Texte werden kleiner, damit sie in die Breite passen. `fit` in `ui/editor.js` rechnet genauso.
-        let fit = (23.0 * (w as f64 / h as f64).max(1.0) / text.text.chars().count() as f64).min(1.0);
         // Text und Schrift liegen als Dateien im Arbeitsordner, damit kein Zeichen den Filter stört.
         g += &format!(
-            ";[{last}]drawtext=fontfile=font.ttf:textfile=text{i}.txt:expansion=none:fontsize='min(w,h)/13*{fit:.3}':fontcolor=white:\
+            ";[{last}]drawtext=fontfile=font.ttf:textfile=text{i}.txt:expansion=none:fontsize='min(w,h)/13*{:.4}':fontcolor=white:\
              borderw={}:bordercolor=black@0.7:x=(w-text_w)/2:y={y}:enable='between(t,{:.3},{:.3})'[text{i}]",
+            text.scale.clamp(0.01, 1.0),
             (w.min(h) / 240).max(1),
             text.start,
             text.end
@@ -344,6 +359,8 @@ pub fn render(
             std::fs::write(work.join(format!("text{i}.txt")), &text.text).map_err(|e| e.to_string())?;
         }
         let base = |size: (u32, u32), fps: f64| {
+            // Als Datei, denn Windows erlaubt höchstens 32767 Zeichen je Aufruf.
+            std::fs::write(work.join("graph.txt"), graph(project, &infos, size, fps)).map_err(|e| e.to_string())?;
             let mut cmd = ffmpeg("-y");
             background(&mut cmd);
             cmd.current_dir(&work);
@@ -351,22 +368,22 @@ pub fn render(
                 if paths.len() > 3 {
                     cmd.args(["-threads", "1"]); // Jeder Thread hält eigene Bilder, bei 30 Clips wären das mehrere GB
                 }
-                cmd.args(["-ss", &format!("{:.6}", segment.start), "-t", &format!("{:.6}", segment.end - segment.start)]);
+                cmd.args(["-ss", &format!("{:.6}", segment.start), "-t", &format!("{:.6}", segment.end - segment.start + 0.1)]);
                 cmd.arg("-i").arg(path);
             }
             if let Some(music) = &project.music {
                 cmd.args(["-stream_loop", "-1", "-i"]).arg(&music.path);
             }
-            cmd.args(["-filter_complex", &graph(project, &infos, size, fps), "-map", "[vout]", "-map", "[aout]"]);
+            cmd.args(["-/filter_complex", "graph.txt", "-map", "[vout]", "-map", "[aout]"]);
             cmd.args(["-t", &format!("{seconds:.6}"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
-            cmd
+            Ok::<_, String>(cmd)
         };
         let finish = |cmd: &mut std::process::Command| {
             cmd.args(["-movflags", "+faststart", "-f", "mp4"]).arg(out);
         };
 
         let Some(max_mb) = project.max_mb else {
-            let mut cmd = base((width & !1, height & !1), fps);
+            let mut cmd = base((width & !1, height & !1), fps)?;
             cmd.args(["-preset", "veryfast", "-crf", "18", "-b:a", "192k"]);
             finish(&mut cmd);
             return job.run(cmd, seconds, progress);
@@ -381,10 +398,10 @@ pub fn render(
             let size = (scaled(width), scaled(height));
             let fps = if new_short <= 480 { fps.min(30.0) } else { fps.min(60.0) };
             let video = format!("{video}k");
-            let mut first = base(size, fps);
+            let mut first = base(size, fps)?;
             first.args(["-preset", "medium", "-b:v", &video, "-pass", "1", "-passlogfile", "pass", "-f", "null", "-"]);
             job.run(first, seconds, &|p| progress(p * 0.45))?;
-            let mut second = base(size, fps);
+            let mut second = base(size, fps)?;
             second.args(["-preset", "medium", "-b:v", &video, "-pass", "2", "-passlogfile", "pass"]);
             second.args(["-b:a", &format!("{audio}k")]);
             finish(&mut second);
@@ -446,7 +463,7 @@ mod tests {
         let mut project = Project {
             title: "Test".into(),
             segments: vec![segment("a b.mp4", 1.0, 3.0, 1.0), segment("stumm.mp4", 0.0, 1.0, 0.25)],
-            texts: vec![Text { text: "Ä 'Zitat': 100% \\ ;[x]".into(), start: 0.0, end: 2.0, position: Position::Top }],
+            texts: vec![Text { text: "Ä 'Zitat': 100% \\ ;[x]".into(), start: 0.0, end: 2.0, position: Position::Top, scale: 1.0 }],
             zooms: Vec::new(),
             portrait: false,
             music: Some(Music { path: dir.join("musik.wav"), volume: 0.5 }),
@@ -540,12 +557,44 @@ mod tests {
         export(&long);
         let plain = edge();
         let text = "Das war der beste Headshot aller Zeiten, wirklich wahr";
-        long.texts = vec![Text { text: text.into(), start: 0.0, end: 1.0, position: Position::Bottom }];
+        long.texts = vec![Text { text: text.into(), start: 0.0, end: 1.0, position: Position::Bottom, scale: 0.43 }];
         export(&long);
         assert!((edge() - plain).abs() < 20.0, "{} {plain}", edge());
 
         let bad = project(false, vec![segment(0.0, 1.0, 0.5)], vec![zoom(0.0, 1.0, 7.0)], None);
         assert!(render(&bad, |clip| Ok(dir.join(clip)), &out, &Job::default(), &|_| {}).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Viele kurze Abschnitte: Bild und Ton bleiben im Takt, ohne Stille am Schnitt und ohne schwarze Linie am Rand.
+    #[test]
+    fn joined_sections_stay_in_time() {
+        let dir = std::env::temp_dir().join(format!("clipper-takt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = "-y -f lavfi -i color=white:s=1280x720:r=30:d=1 -f lavfi -i color=black:s=1280x720:r=30:d=1 -f lavfi -i sine=440 -t 2 \
+                      -filter_complex [0][1]concat[v] -map [v] -map 2:a -c:a aac";
+        assert!(ffmpeg(&source.split_whitespace().collect::<Vec<_>>().join(" ")).arg(dir.join("a.mp4")).status().unwrap().success());
+        let segment = |start: f64| Segment { clip: "a.mp4".into(), start, end: start + 0.21, speed: 1.0, focus: 0.5 };
+        let mut segments = vec![segment(0.0); 29];
+        segments.push(segment(1.0));
+        let project = Project {
+            title: "Test".into(), segments, texts: Vec::new(), zooms: Vec::new(), portrait: false, music: None, volumes: None, max_mb: Some(1.0),
+        };
+        let out = dir.join("fertig.part");
+        render(&project, |clip| Ok(dir.join(clip)), &out, &Job::default(), &|_| {}).unwrap();
+        assert_eq!(info(&out).unwrap().height, 480);
+        let measured = |args: &str| -> Vec<f64> {
+            let done = ffmpeg("-i").arg(&out).args(args.split(' ')).args(["-f", "null", "-"]).output().unwrap();
+            let values = String::from_utf8(done.stdout).unwrap();
+            values.lines().filter_map(|l| l.strip_prefix("lavfi.")?.split_once('=')?.1.parse().ok()).collect()
+        };
+        // Helligkeit der untersten zwei Zeilen, Bild für Bild
+        let bright = measured("-an -vf crop=iw:2:0:ih-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-");
+        let dark = bright.iter().position(|b| *b < 200.0);
+        assert!(dark.is_some_and(|n| (182..=184).contains(&n)), "{dark:?} {bright:?}"); // 29 × 0,21 s bei 30 Bildern pro Sekunde
+        // Lautstärke in Stücken von 10 ms
+        let loud = measured("-vn -af asetnsamples=480,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-");
+        assert!(loud.len() > 600 && loud[..600].iter().all(|v| *v > -35.0), "{loud:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

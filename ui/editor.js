@@ -151,11 +151,12 @@ function reshape(change, placed = anchors()) {
   drawZooms();
 }
 
-/** Lange Texte werden kleiner, damit sie in die Breite passen. `graph` in src/edit.rs rechnet genauso. */
+const ruler = document.createElement("canvas").getContext("2d");
+/** Lange Texte werden kleiner, damit sie in die Breite passen. Normal ist die Schrift 1/13 der kürzeren Seite hoch. */
 const fit = (text) => {
   const { width, height } = segments[0];
-  const shape = portrait() ? 1 : Math.max(1, width / height);
-  return Math.min(1, (23 * shape) / [...text].length);
+  ruler.font = "700 100px Bricolage";
+  return Math.min(1, (0.92 * 13 * (portrait() ? 1 : Math.max(1, width / height))) / (ruler.measureText(text).width / 100));
 };
 
 const SHORTEST = 0.1;
@@ -394,11 +395,11 @@ function project(title, from, to) {
   const mixed = !$("mix-section").hidden && volumes.some((v) => v !== 1);
   const [shift, end] = [before(from), before(to)];
   const inside = (list) => list.filter((x) => Math.min(x.end, end) > Math.max(x.start, shift))
-    .map((x) => ({ ...x, start: Math.max(x.start, shift) - shift, end: Math.min(x.end, end) - shift }));
+    .map((x) => ({ ...x, start: x.start - shift, end: x.end - shift }));
   return {
     title,
     segments: segments.slice(from, to).map(({ clip, start, end, speed, focus }) => ({ clip: clip.id, start, end, speed, focus })),
-    texts: inside(texts).filter((x) => x.text.trim()),
+    texts: inside(texts).filter((x) => x.text.trim()).map((x) => ({ ...x, scale: fit(x.text) })),
     zooms: inside(zooms),
     portrait: portrait(),
     music: song,

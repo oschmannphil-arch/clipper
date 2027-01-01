@@ -5,11 +5,15 @@ export default [
     "Zoom im Editor: Für einen Moment an eine Stelle heranzoomen, zum Beispiel bei einem Kopfschuss.",
     "Highlight-Video mit einem Klick: Hängt deine Auto-Clips, alle Clips von heute oder deine Favoriten aneinander, auf Wunsch mit Musik.",
     "Marker in Aufnahmen: Alt + F6 merkt sich die Stelle, im Editor springst du mit einem Klick hin.",
+    "Zusammengefügte Videos: Kein kurzes Tonloch mehr an den Schnitten, und Texte verrutschen bei vielen Clips nicht mehr.",
+    "Kleine Kopien für Discord haben unten keine dünne schwarze Linie mehr, und lange Texte werden nicht mehr abgeschnitten.",
   ], en: [
     "Vertical video for TikTok, Shorts and Reels: pick it in the editor and drag the picture until the important part is visible.",
     "Zoom in the editor: get closer to a spot for a moment, for example on a headshot.",
     "Highlight video in one click: joins your auto clips, all of today's clips or your favorites, with music if you like.",
     "Markers in recordings: Alt + F6 remembers the moment, and one click in the editor takes you there.",
+    "Joined videos: no more short gap in the sound at cuts, and texts no longer drift when there are many clips.",
+    "Small copies for Discord no longer have a thin black line at the bottom, and long texts are no longer cut off.",
   ] },
   { version: "1.3.4", changes: [
     "Startet ein Spiel, schließt sich das Fenster von selbst und gibt seinen Arbeitsspeicher frei. Tasten und Auto-Clips laufen weiter. Abschalten kannst du das unter „Programm“.",
