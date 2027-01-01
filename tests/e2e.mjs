@@ -236,7 +236,9 @@ try {
   check("Zwei schnelle Änderungen bleiben beide", lengths[0] === 10, lengths);
   await pick("Pufferlänge", "120");
   await until("längerer Puffer", 10, async () => (await state()).buffer_seconds === 120);
-  check("Pufferlänge einstellbar", (await main.textContent("#marks")).includes("Alles, 120 s"), await main.textContent("#marks"));
+  // Das Fenster fragt jede Sekunde nach.
+  const marked = await until("Anzeige", 5, async () => (await main.textContent("#marks")).includes("Alles, 120 s")).catch(() => false);
+  check("Pufferlänge einstellbar", marked, await main.textContent("#marks"));
   await pick("Pufferlänge", "0");
   await until("Puffer wie die längste Taste", 10, async () => (await state()).buffer_seconds === 60);
   await buffered(12);
