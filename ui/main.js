@@ -22,13 +22,14 @@ function statusText({ status, buffered, buffer_seconds, game, taping }) {
 }
 
 /** Text und Knöpfe des Hinweises unter dem Streifen. */
-function noticeFor({ status, active: s, taken, update }) {
+function noticeFor({ status, active: s, taken, update, blocked }) {
   if (status.state === "noFfmpeg") return [t("ffmpeg.exe fehlt. Installiere clipper neu, dann ist es wieder dabei.")];
   if (status.state === "failed") return [status.message];
   if (update) {
     return [t`Version ${update.version} ist da.`, el("button", { onclick: settings.installUpdate }, t("Jetzt installieren")),
       el("button", { className: "quiet", onclick: settings.showChangelog }, t("Was ist neu"))];
   }
+  if (blocked) return [blocked];
   if (taken.length) return [t`${taken.map(keyName).join(t(" und "))} ist schon von einem anderen Programm belegt. Wähle in den Einstellungen eine andere Taste.`];
   if (status.state === "recording" && s.encoder !== "auto" && s.encoder !== status.encoder) {
     return [t`${settings.encoderName(s.encoder)} läuft auf diesem PC nicht. clipper nimmt solange mit der CPU auf.`];

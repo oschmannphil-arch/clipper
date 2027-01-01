@@ -325,6 +325,27 @@ try {
   await main.click('input[aria-label="Fenster beim Spielstart schließen"]');
   await until("Schalter aus", 10, async () => !(await state()).settings.close_in_game);
 
+  // ---------- Exklusives Vollbild ----------
+  // Fenster und Bildschirm zeigen dann nur ein altes Bild. Den Weg daran vorbei gibt es hier ohne Grafikkarte nicht,
+  // also muss clipper Bescheid sagen und darf nicht das alte Bild speichern.
+  const full = path.join(steam, "steamapps", "common", "Vollbild", "vollbild.exe");
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  execFileSync("gcc", ["tests/vollbild.c", "-o", full, "-ld3d11"]);
+  const layers = "HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
+  ps(`[void](New-Item '${layers}' -Force); Set-ItemProperty '${layers}' '${full}' '~ DISABLEDXMAXIMIZEDWINDOWEDMODE'`);
+  game = spawn(full, ["Vollbild Fenster"], { stdio: "ignore" });
+  await sleep(2000);
+  front("Vollbild");
+  const hint = await until("Hinweis zum Vollbild", 40, async () => (await state()).blocked).catch(() => null);
+  check("Exklusives Vollbild: Hinweis statt altem Bild", hint?.startsWith("Vollbild läuft") && (await state()).buffered === 0, await state());
+  game.kill();
+  await until("Desktop wird wieder aufgenommen", 40, async () => { const s = await state(); return s.game === null && s.status.state === "recording"; });
+  check("Hinweis bleibt nach dem Spiel stehen", (await main.textContent("#notice")) === hint, await main.textContent("#notice"));
+  await play("Vollbild");
+  check("Im Fenster verschwindet er", await until("Hinweis weg", 15, async () => !(await state()).blocked).catch(() => false), (await state()).blocked);
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+
   await play("Test Spiel");
   check("Spiel erkannt, mit ausgeschaltetem Schalter bleibt das Fenster offen", windows());
   await buffered(10);
