@@ -40,7 +40,7 @@ class Way:
     def text(self):
         return "  ".join(f"{s}:" + ",".join(f"{n}{c}" for c, n in row.items()) + f"/{len(self.values[s])}" for s, row in sorted(self.rows.items())) or "kein Bild"
 
-def case(api, art, was="nichts", extra=(), exe="spiel.exe", note="", cursor=()):
+def case(api, art, was="nichts", extra=(), exe="spiel.exe", note="", cursor=(), gdi=None, spaet=None):
     """extra: (Sekunde, Argumente für `spiel fremd`) oder (Sekunde, Funktion)."""
     title = f"Testspiel {api}"
     print(f"######## {api} {art} {was} {note}", flush=True)
@@ -53,8 +53,10 @@ def case(api, art, was="nichts", extra=(), exe="spiel.exe", note="", cursor=()):
     mon = user.MonitorFromPoint(w.POINT(0, 0), 1)
     ways = [Way("Fenster   ", f"gfxcapture=hwnd={hwnd}:max_framerate=60:width={W}:height={H}:resize_mode=scale_aspect", start),
             Way("Bildschirm", f"gfxcapture=hmonitor={mon}:max_framerate=60:width={W}:height={H}:resize_mode=scale_aspect", start),
-            Way("ddagrab   ", "ddagrab=framerate=500:dup_frames=0", start),
-            Way("gdi hwnd  ", ["-f", "gdigrab", "-framerate", "10", "-i", f"hwnd={hwnd}"], start, steady=True)]
+            Way("ddagrab   ", "ddagrab=framerate=500:dup_frames=0", start)]
+    late = []  # Aufnahmen, die erst später beginnen
+    if gdi: ways, late = [], [(at, lambda at=at: Way(f"gdi ab {at}s ", ["-f", "gdigrab", "-framerate", "10", "-i", f"hwnd={hwnd}"], start, steady=True)) for at in gdi]
+    if spaet: late.append((spaet, lambda: Way(f"Fenster {spaet}s", f"gfxcapture=hwnd={hwnd}:max_framerate=60:width={W}:height={H}:resize_mode=scale_aspect", start)))
     state, todo, helpers, seen = [], sorted(extra, key=lambda e: e[0]), [], None
     while time.time() - start < 13.8:
         t = time.time() - start
@@ -62,6 +64,7 @@ def case(api, art, was="nichts", extra=(), exe="spiel.exe", note="", cursor=()):
             what = todo.pop(0)[1]
             if callable(what): what(hwnd)
             else: helpers.append(subprocess.Popen(["spiel.exe", "fremd", *what]))
+        while late and t > late[0][0]: ways.append(late.pop(0)[1]())
         if cursor and cursor[0] < t < cursor[1]: user.SetCursorPos(200 + int(t * 100) % 400, 300)
         front = user.GetForegroundWindow(); text, cls = ctypes.create_unicode_buffer(80), ctypes.create_unicode_buffer(80)
         user.GetWindowTextW(front, text, 80); user.GetClassNameW(front, cls, 80)
@@ -84,11 +87,12 @@ if __name__ == "__main__":
     api = sys.argv[1]
     tick = "spiel-haken.exe"
     sets = {
-        "arten": [dict(art="randlos"), dict(art="fenster"), dict(art="voll"), dict(art="voll", exe=tick, note="mit Haken")],
-        "fenster": [dict(art="randlos", was=f"neufenster-{k}") for k in ("weg", "da", "zu")] + [dict(art="randlos", was="neukette"), dict(art="randlos", was="minimiert")],
-        "stoerung": [dict(art="randlos", was="haengt", extra=[(6, click), (8, click), (10.5, click)], cursor=(11, 13)), dict(art="voll", was="haengt", extra=[(8, click), (10.5, click)], cursor=(11, 13)),
-                     dict(art="randlos", was="aufloesung"), dict(art="randlos", extra=[(7, ("teil", "passiv", "3"))], note="halb verdeckt, Fokus bleibt")],
+        "arten": [dict(art="randlos"), dict(art="voll", spaet=9), dict(art="voll", exe=tick, note="mit Haken", spaet=9), dict(art="voll", exe=tick, note="mit Haken, Maus bewegt", cursor=(8, 11))],
+        "fenster": [dict(art="randlos", was="neufenster-da", cursor=(8, 11)), dict(art="randlos", was="neufenster-weg", cursor=(8, 11)), dict(art="randlos", was="minimiert"), dict(art="randlos", was="aufloesung")],
+        "haengt": [dict(art="randlos", was="haengt", extra=[(8, click), (10, click)], cursor=(11.5, 13), spaet=12.3), dict(art="randlos", was="haengt-kurz", extra=[(8, click), (10, click)]),
+                   dict(art="voll", was="haengt-kurz", extra=[(8, click), (10, click)]), dict(art="randlos", was="haengt", note="ohne Klick")],
         "wechsel": [dict(art=a, exe=e, extra=[(7, ("voll", "aktiv", "3"))], note="Alt+Tab " + e) for a, e in (("randlos", "spiel.exe"), ("voll", "spiel.exe"), ("voll", tick))],
+        "gdi": [dict(art="randlos", gdi=(1, 8)), dict(art="fenster", gdi=(1, 8)), dict(art="voll", gdi=(1, 8))],
     }
     for one in sets[sys.argv[2]]:
         try: case(api, **one)

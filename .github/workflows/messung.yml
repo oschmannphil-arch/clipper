@@ -12,7 +12,6 @@ jobs:
           mkdir mit, spiel | Out-Null; Copy-Item $ffmpeg.FullName mit
           gcc -O1 -shared -o mit/d3d11.dll versuch/d3d11.c -ldxguid
           gcc -O1 -o spiel/spiel.exe versuch/spiel.c -ld3d11 -ld3d12 -ldxgi -lgdi32
-          objdump -p mit/ffmpeg.exe | Select-String "DLL Name"
       - uses: actions/upload-artifact@v6
         with: { name: werkzeug, path: "mit\nspiel", retention-days: 2 }
   messen:
@@ -20,9 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm]
+        os: [windows-latest, windows-2022]
         api: [flip, blt, zwoelf]
-        satz: [arten, fenster, stoerung, wechsel]
+        satz: [arten, fenster, haengt, wechsel, gdi]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:

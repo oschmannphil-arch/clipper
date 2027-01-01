@@ -48,13 +48,17 @@ static void chain(HWND h) {
     OK(IDXGIFactory4_CreateSwapChain(fac, d12 ? (IUnknown *)queue : (IUnknown *)d11, &d, &sc0));
     OK(IDXGISwapChain_QueryInterface(sc0, &IID_IDXGISwapChain3, (void **)&sc));
 }
+static void present(void) { // Fehler melden, sonst sieht ein hängendes Testspiel wie eine hängende Aufnahme aus.
+    static HRESULT last; HRESULT r = IDXGISwapChain3_Present(sc, 1, 0);
+    if (r != last) { printf("Present=%08lx nach %lu ms\n", r, GetTickCount() - start); last = r; }
+}
 static void paint(float red, float green, float blue) {
     float color[4] = { red, green, blue, 1 };
     if (!d12) {
         ID3D11Texture2D *b; ID3D11RenderTargetView *v;
         OK(IDXGISwapChain3_GetBuffer(sc, 0, &IID_ID3D11Texture2D, (void **)&b)); OK(ID3D11Device_CreateRenderTargetView(d11, (ID3D11Resource *)b, NULL, &v));
         ID3D11DeviceContext_ClearRenderTargetView(c11, v, color); ID3D11RenderTargetView_Release(v); ID3D11Texture2D_Release(b);
-        IDXGISwapChain3_Present(sc, 1, 0); return;
+        present(); return;
     }
     ID3D12Resource *b; OK(IDXGISwapChain3_GetBuffer(sc, IDXGISwapChain3_GetCurrentBackBufferIndex(sc), &IID_ID3D12Resource, (void **)&b));
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(heap);
@@ -63,12 +67,12 @@ static void paint(float red, float green, float blue) {
     ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &x); ID3D12GraphicsCommandList_ClearRenderTargetView(list, rtv, color, 0, NULL);
     x.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; x.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
     ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &x); ID3D12GraphicsCommandList_Close(list);
-    ID3D12CommandList *l[] = { (ID3D12CommandList *)list }; ID3D12CommandQueue_ExecuteCommandLists(queue, 1, l); IDXGISwapChain3_Present(sc, 1, 0);
+    ID3D12CommandList *l[] = { (ID3D12CommandList *)list }; ID3D12CommandQueue_ExecuteCommandLists(queue, 1, l); present();
     ID3D12CommandQueue_Signal(queue, fence, ++fv); ID3D12Fence_SetEventOnCompletion(fence, fv, ev); WaitForSingleObject(ev, 1000); ID3D12Resource_Release(b);
 }
 static DWORD WINAPI draw(void *unused) {
     (void)unused; device(); chain(win);
-    int full = 0; DWORD n = 0, last = 99; HWND mine = win;
+    int full = 0; BOOL state = 0; DWORD n = 0, last = 99; HWND mine = win;
     for (;; n++) {
         DWORD t = GetTickCount() - start; if (t > 14500) break;
         int spiel = t > 5000; float x = 0.45f + 0.5f * (n % 16) / 15;
@@ -80,8 +84,13 @@ static DWORD WINAPI draw(void *unused) {
             full = 1; printf("SetFullscreenState=%08lx\n", IDXGISwapChain3_SetFullscreenState(sc, TRUE, 0));
             OK(IDXGISwapChain3_ResizeBuffers(sc, 0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH));
         }
+        BOOL on = 0; IDXGISwapChain3_GetFullscreenState(sc, &on, 0);
+        if (on != state) { // Nach dem Wechsel braucht die Kette neue Puffer, sonst zeigt das Spiel selbst nichts mehr.
+            state = on; printf("voll=%d nach %lu ms\n", on, GetTickCount() - start);
+            OK(IDXGISwapChain3_ResizeBuffers(sc, 0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH));
+        }
         paint(spiel ? x : 0, 0, spiel ? 0 : x);
-        if (t / 1000 != last) { BOOL on = 0; last = t / 1000; IDXGISwapChain3_GetFullscreenState(sc, &on, 0); printf("s=%lu bilder=%lu voll=%d\n", last, n, on); }
+        if (t / 1000 != last) { last = t / 1000; printf("s=%lu bilder=%lu voll=%d\n", last, n, on); }
     }
     IDXGISwapChain3_SetFullscreenState(sc, FALSE, 0); ExitProcess(0);
 }
@@ -116,7 +125,10 @@ int main(int n, char **a) {
                 DEVMODEA d = { .dmSize = sizeof d, .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT, .dmPelsWidth = 800, .dmPelsHeight = 600 };
                 printf("ChangeDisplaySettings=%ld\n", ChangeDisplaySettingsA(&d, CDS_FULLSCREEN)); SetWindowPos(win, 0, 0, 0, 800, 600, SWP_NOZORDER); InterlockedExchange(&neu, 1);
             } else if (is(was, "minimiert")) ShowWindow(win, SW_MINIMIZE);
-            else if (is(was, "haengt")) { puts("Hauptfaden antwortet nicht mehr"); Sleep(30000); }
+        }
+        static int stuck;
+        if (t > 6000 && !stuck && !strncmp(was, "haengt", 6)) { // Der Hauptfaden lädt etwas, das Bild malt ein anderer Faden weiter.
+            stuck = 1; puts("Hauptfaden antwortet nicht mehr"); Sleep(is(was, "haengt-kurz") ? 6000 : 30000); puts("Hauptfaden antwortet wieder");
         }
         if (t > 9000 && !back) { back = 1; if (is(was, "minimiert")) { ShowWindow(win, SW_RESTORE); front(win); } }
     }
