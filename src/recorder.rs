@@ -4,7 +4,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -263,6 +263,38 @@ impl Recorder {
         self.wait(epoch, Duration::from_secs(60));
     }
 
+    /// Schaut, bis das erste Mal etwas zu sehen ist. Auf manchen PCs bleibt das Bild im exklusiven Vollbild schwarz,
+    /// ohne dass Windows einen Fehler meldet.
+    fn watch_black(&self, game: &str, stopped: &Receiver<()>) {
+        let mut last = Instant::now();
+        let mut black = 0;
+        while stopped.recv_timeout(Duration::from_secs(3)) == Err(RecvTimeoutError::Timeout) {
+            let (header, new) = {
+                let ring = self.ring.lock().unwrap();
+                (ring.header(), ring.after(last))
+            };
+            let Some((newest, chunk)) = new.last() else { continue };
+            last = *newest;
+            match crate::sight::black(&header, chunk) {
+                Ok(true) => black += 1,
+                Ok(false) => {
+                    self.blocked.lock().unwrap().take_if(|(blocked, _)| blocked == game);
+                    return;
+                }
+                Err(e) => return capture::log(&format!("Bild nicht geprüft: {e}")),
+            }
+            // Ladebildschirme sind auch schwarz, aber selten so lang. Aufgenommen wird weiter, falls doch noch etwas kommt.
+            if black == 5 {
+                capture::log(&format!("{game}: Das Bild bleibt schwarz"));
+                let message = say!(
+                    "{game} bleibt in der Aufnahme schwarz. Stell im Spiel „Randlos“ ein (Borderless), dann ist das Bild da.",
+                    "{game} stays black in the recording. Set the game to borderless to get the picture."
+                );
+                *self.blocked.lock().unwrap() = Some((game.into(), message));
+            }
+        }
+    }
+
     /// Nimmt auf, solange das Programm lebt. Läuft in einem eigenen Thread.
     pub fn run(&self) {
         let mut known = Vec::new();
@@ -292,7 +324,13 @@ impl Recorder {
             match capture::detect(&settings, &target, &mut known, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
                 Ok(video) => {
                     let began = Instant::now();
-                    let result = self.record(&video, &settings, &target, epoch);
+                    let result = std::thread::scope(|scope| {
+                        let (_running, stopped) = channel();
+                        if let Some(game) = &target.game {
+                            scope.spawn(move || self.watch_black(game, &stopped));
+                        }
+                        self.record(&video, &settings, &target, epoch)
+                    });
                     *self.last_picture.lock().unwrap() = None;
                     self.rate.store(0, Ordering::Relaxed);
                     self.child.lock().unwrap().take().map(|mut c| c.kill().and_then(|()| c.wait()));
@@ -355,7 +393,6 @@ impl Recorder {
             if tick.elapsed() > Duration::from_secs(2) {
                 self.rate.store((recent as f64 / tick.elapsed().as_secs_f64()).round() as u32, Ordering::Relaxed);
                 (recent, tick) = (0, Instant::now());
-                self.blocked.lock().unwrap().take_if(|(game, _)| target.game.as_ref() == Some(game));
             }
             if since.elapsed() > Duration::from_secs(60) {
                 capture::log(&format!("{:.0} von {} Bildern pro Sekunde", frames as f64 / since.elapsed().as_secs_f64(), settings.fps));

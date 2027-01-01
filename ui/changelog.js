@@ -1,5 +1,10 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.3", changes: [
+    "Bleibt ein Spiel in der Aufnahme schwarz, sagt clipper das jetzt im Fenster und was hilft. Bisher gab es nur einen schwarzen Clip.",
+  ], en: [
+    "If a game stays black in the recording, clipper now says so in its window and tells you what helps. Until now you only got a black clip.",
+  ] },
   { version: "1.5.2", changes: [
     "Spiele im exklusiven Vollbild werden richtig aufgenommen. Bisher zeigten Clips dort nur ein altes Bild, bei KovaaK's zum Beispiel das Menü statt des Szenarios.",
     "Gibt Windows das Bild im exklusiven Vollbild nicht her, sagt clipper das jetzt und was du im Spiel umstellen musst.",

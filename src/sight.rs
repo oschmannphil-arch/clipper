@@ -393,6 +393,23 @@ fn look(game: Game, header: &[u8], new: &[(Instant, Chunk)], mut each: impl FnMu
     child.wait().map(drop)
 }
 
+/// Ist das Bild schwarz, vom Mauszeiger abgesehen?
+pub fn black(header: &[u8], chunk: &Chunk) -> io::Result<bool> {
+    // `area` mittelt, so bleibt vom Zeiger nur ein kleiner heller Fleck. Selbst ein Spiel mit schwarzem Hintergrund
+    // hat mit Punkten, Zeit und Zielen mehr davon.
+    let mut cmd = ffmpeg(
+        "-threads 1 -filter_threads 1 -f mpegts -i pipe:0 -map 0:v:0 -frames:v 1 -vf scale=64:36:flags=area -f rawvideo -pix_fmt gray pipe:1",
+    );
+    background(&mut cmd);
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let mut stdin = child.stdin.take().unwrap();
+    // Das graue Bild passt in die Pipe, ffmpeg wartet also beim Schreiben nie auf uns.
+    let _ = stdin.write_all(header).and_then(|_| stdin.write_all(first_picture(chunk)));
+    drop(stdin);
+    let gray = child.wait_with_output()?.stdout;
+    Ok(!gray.is_empty() && gray.iter().filter(|v| **v > 2).count() < 10)
+}
+
 /// Bis zum zweiten Bild eines Abschnitts.
 fn first_picture(chunk: &Chunk) -> &[u8] {
     let packets = chunk.as_chunks::<PACKET>().0;
@@ -517,6 +534,23 @@ mod tests {
         assert_eq!(keys(Game::Rivals, &fight), ["mr.1", "mr.2", "mr.3", "mr.4"]);
         let two = [new().rivals(1), new(), new(), new(), new(), new().rivals(0)];
         assert_eq!(keys(Game::Rivals, &two), ["mr.1", "mr.2", "mr.3", "mr.1", "mr.2"]);
+    }
+
+    #[test]
+    fn black_means_nothing_but_the_cursor() {
+        let check = |boxes: &str| {
+            let source = format!("color=black:s=1920x1080:r=5{boxes}");
+            let args = "-c:v libx264 -preset ultrafast -pix_fmt yuv420p -t 2 -g 5 -bf 0 -f mpegts -".split(' ');
+            let stream = Command::new("ffmpeg").args("-loglevel error -f lavfi -i".split(' ')).arg(source).args(args).output().unwrap().stdout;
+            let mut ring = Ring::new(Duration::from_secs(60));
+            stream.as_chunks::<PACKET>().0.iter().for_each(|p| { ring.push(p); });
+            let new = ring.after(Instant::now().checked_sub(Duration::from_secs(60)).unwrap());
+            black(&ring.header(), &new[0].1).unwrap()
+        };
+        assert!(check(""));
+        assert!(check(",drawbox=905:607:48:48:white:fill"));
+        // Dunkles Szenario: nur Ziele, Punkte und Zeit.
+        assert!(!check(",drawbox=905:607:48:48:red:fill,drawbox=300:200:48:48:red:fill,drawbox=900:20:140:30:gray:fill"));
     }
 
     #[test]

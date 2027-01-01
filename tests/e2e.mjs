@@ -341,8 +341,14 @@ try {
   game.kill();
   await until("Desktop wird wieder aufgenommen", 40, async () => { const s = await state(); return s.game === null && s.status.state === "recording"; });
   check("Hinweis bleibt nach dem Spiel stehen", (await main.textContent("#notice")) === hint, await main.textContent("#notice"));
+  // Auf manchen PCs liefert Windows im Vollbild nur Schwarz und meldet keinen Fehler.
+  await play("Vollbild", ["-f", "lavfi", "-i", "color=black:s=800x450:r=30"]);
+  const dark = await until("Hinweis zum schwarzen Bild", 45, async () => (await state()).blocked?.startsWith("Vollbild bleibt")).catch(() => false);
+  check("Schwarzes Bild: Hinweis, und aufgenommen wird weiter", dark && (await state()).status.state === "recording", await state());
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
   await play("Vollbild");
-  check("Im Fenster verschwindet er", await until("Hinweis weg", 15, async () => !(await state()).blocked).catch(() => false), (await state()).blocked);
+  check("Im Fenster verschwindet er", await until("Hinweis weg", 25, async () => !(await state()).blocked).catch(() => false), (await state()).blocked);
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
 
