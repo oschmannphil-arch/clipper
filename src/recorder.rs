@@ -267,6 +267,8 @@ impl Recorder {
     pub fn run(&self) {
         let mut known = Vec::new();
         let mut wish = None;
+        // Fehlversuche in Folge mit demselben Ziel. Beim Start schalten Spiele den Bildmodus oft mehrmals um.
+        let mut misses = 0;
         loop {
             if self.paused() {
                 self.ring.lock().unwrap().clear();
@@ -299,12 +301,15 @@ impl Recorder {
                     }
                     if self.epoch.load(Ordering::Relaxed) == epoch {
                         capture::log(&format!("Aufnahme unterbrochen: {result:?}"));
-                        if target.grab == Grab::Exclusive && began.elapsed() < Duration::from_secs(10) {
+                        misses = if began.elapsed() < Duration::from_secs(10) { misses + 1 } else { 1 };
+                        if target.grab == Grab::Exclusive && misses > 2 {
                             self.give_up(&target, epoch);
                             continue;
                         }
                         self.set(Status::Failed { message: t("Die Aufnahme wurde unterbrochen und startet neu.", "The recording was interrupted and is restarting.").into() });
                         self.wait(epoch, Duration::from_secs(2));
+                    } else {
+                        misses = 0;
                     }
                 }
                 Err(DetectError::NoFfmpeg) => {
@@ -312,9 +317,13 @@ impl Recorder {
                     self.wait(epoch, Duration::from_secs(5));
                 }
                 // Während der Suche hat sich etwas geändert, also mit dem neuen Stand von vorn.
-                Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => {}
-                Err(DetectError::NothingWorks) if target.grab == Grab::Exclusive => self.give_up(&target, epoch),
+                Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => misses = 0,
                 Err(DetectError::NothingWorks) => {
+                    misses += 1;
+                    if target.grab == Grab::Exclusive && misses > 2 {
+                        self.give_up(&target, epoch);
+                        continue;
+                    }
                     self.set(Status::Failed { message: t("Der Bildschirm lässt sich gerade nicht aufnehmen.", "The screen can't be recorded right now.").into() });
                     self.wait(epoch, Duration::from_secs(5));
                 }

@@ -35,6 +35,8 @@ Das lässt sich unter „Programm“ ausschalten.
 - Clips liegen in `Videos\Clips`, ein Ordner pro Spiel.
 - Spiele erkennt clipper am Installationsordner (Steam, Epic, Riot und andere) oder daran, dass sie den
   ganzen Bildschirm füllen. Fehlt eins, trag die Programmdatei unter „Eigene Spiele“ ein.
+- Im exklusiven Vollbild malt ein Spiel an Windows vorbei. clipper nimmt dann auf dem Hauptbildschirm einen anderen Weg. Manche
+  Fassungen von Windows 11 sperren auch den. Dann steht im Fenster ein Hinweis, und es hilft nur „Randlos“ (Borderless) im Spiel.
 - Unter „Spiele“ kann jedes Spiel eigene Werte für Auflösung, Bildrate, Qualität und Länge bekommen.
 - Auto-Clips speichern von allein, wenn etwas passiert. Welche Ereignisse zählen, schaltest du einzeln ein.
   Counter-Strike 2, League of Legends und Rocket League melden Kills, Tore und Ähnliches über ihre offiziellen
