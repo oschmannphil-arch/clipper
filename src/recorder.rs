@@ -242,6 +242,7 @@ impl Recorder {
     pub fn watch(&self) {
         let mut watcher = Watcher::default();
         let mut before = None;
+        let mut last_cover: Option<Instant> = None;
         let (mut last_turn, mut last_clock) = (Instant::now(), SystemTime::now());
         loop {
             // Der PC hat geschlafen: Bild und Ton hätten jetzt eine riesige Lücke. Geht die Uhr zurück, käme
@@ -265,14 +266,20 @@ impl Recorder {
             // und Größe. Und eine laufende Aufnahme soll kein Fensterwechsel zerteilen.
             let stable = before == now;
             before = now.clone();
-            let over = now.as_ref().is_some_and(sources::covered);
+            // Mit „Spiel, sonst Hauptbildschirm“ soll der Bildschirm ja mit drauf.
+            let over = source != Source::Auto && now.as_ref().is_some_and(sources::covered);
             // Eigene Funktion, damit die Sperre vor der Pause weg ist. Wer das Ziel wissen will, hielt sonst
             // so lange den Puffer an, und der Aufnahme fehlten Bilder.
             if stable && self.retarget(now) {
                 self.interrupt();
+                last_cover = None;
             }
             let left = self.target.lock().unwrap().as_ref().is_some_and(|old| sources::left(old, before.as_ref()));
-            self.covered.store(over || left, Ordering::Relaxed);
+            if over || left {
+                last_cover = Some(Instant::now());
+            }
+            // Was jetzt aus dem Encoder kommt, ist etwas älter und zeigt noch kurz, was davor lag.
+            self.covered.store(last_cover.is_some_and(|at| at.elapsed() < NOTICED), Ordering::Relaxed);
             self.fit_buffer();
             std::thread::sleep(Duration::from_millis(700));
         }
