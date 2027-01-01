@@ -414,6 +414,8 @@ pub enum Look {
 pub struct Check {
     recorded: Vec<u8>,
     screen: Vec<u8>,
+    /// Punkte, an denen sich auf dem Bildschirm etwas geändert hat, seit die Aufnahme steht.
+    busy: Vec<bool>,
     /// Wie oft in Folge der Bildschirm der Aufnahme widersprach.
     proofs: u32,
     black: u32,
@@ -444,7 +446,7 @@ impl Check {
         let moved = !self.recorded.is_empty() && !same(&recorded, &self.recorded);
         self.recorded = recorded;
         if moved {
-            (self.proofs, self.screen) = (0, Vec::new());
+            (self.proofs, self.screen, self.busy) = (0, Vec::new(), Vec::new());
         }
         if moved && !black {
             (self.black, self.quiet) = (0, 0);
@@ -459,7 +461,15 @@ impl Check {
             // Aufnahme nur nicht bis zum letzten Bild fertig.
             let calm = alike > 0.9 || !black && !self.screen.is_empty() && since <= FEW;
             // Weicht nur ein Teil ab, liegt dort bloß ein Video oder Discord vor dem Spiel.
-            let proof = different(&screen, &self.recorded) > MANY && (black || since > MANY || alike < 0.5 && since > FEW);
+            self.busy.resize(screen.len(), false);
+            self.busy.iter_mut().zip(screen.iter().zip(&self.screen)).for_each(|(busy, (a, b))| *busy |= a.abs_diff(*b) > 8);
+            // Widersprechen muss auch der Teil des Bildschirms, in dem sich nichts tut: Der andere kann ein Video davor sein.
+            let rest = || {
+                let steady = |v: &[u8]| v.iter().zip(&self.busy).filter(|(_, busy)| !**busy).map(|(v, _)| *v).collect::<Vec<u8>>();
+                let (now, then) = (steady(&screen), steady(&self.recorded));
+                !flat(&then) && resemble(&now, &then) < 0.5
+            };
+            let proof = if black { different(&screen, &self.recorded) > MANY } else { since > MANY || alike < 0.5 && since > FEW && rest() };
             self.screen = screen;
             if calm {
                 self.proofs = 0;
@@ -492,6 +502,11 @@ const MANY: usize = 64 * 36 / 4;
 
 fn same(a: &[u8], b: &[u8]) -> bool {
     different(a, b) <= FEW
+}
+
+fn flat(v: &[u8]) -> bool {
+    let mean = v.iter().map(|x| f64::from(*x)).sum::<f64>() / v.len().max(1) as f64;
+    v.iter().map(|x| (f64::from(*x) - mean).powi(2)).sum::<f64>() < v.len() as f64
 }
 
 /// Zeigen beide dasselbe? Von 1 für gleich bis -1 für das Gegenteil. Vergleicht nur, was heller ist als was: In HDR sind die Farben
@@ -744,6 +759,14 @@ mod tests {
         let wall = |i: usize| { let mut wall = scene(5); wall[300 * i..300 * i + 40].fill(0); wall };
         let looks: Vec<Look> = (0..3).map(|i| check.look(picture(500), || Some(wall(i)))).collect();
         assert_eq!(looks, [Look::Unclear, Look::Unclear, Look::Wrong]);
+    }
+
+    #[test]
+    fn notices_it_in_the_dark() {
+        // Ein dunkles Menü hängt, und im dunklen Spiel dahinter sind nur wenige Stellen hell.
+        let dark = |i: usize| { let mut gray = vec![12; 64 * 36]; (0..12).for_each(|k| gray[(i * 977 + k * 191) % 2290..][..12].fill(150)); gray };
+        let mut check = Check::default();
+        assert!((1..6).any(|i| check.look(dark(0), || Some(dark(i))) == Look::Wrong));
     }
 
     #[test]

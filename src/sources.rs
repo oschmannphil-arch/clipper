@@ -298,7 +298,7 @@ mod platform {
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{
         BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DEVMODEW, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-        ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetDC, GetMonitorInfoW, HALFTONE, HDC, HMONITOR, MONITORINFO,
+        ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GdiFlush, GetDC, GetMonitorInfoW, HALFTONE, HDC, HMONITOR, MONITORINFO,
         MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt,
     };
     use windows_sys::Win32::System::Registry::{
@@ -502,6 +502,7 @@ mod platform {
             let before = SelectObject(memory, bitmap);
             SetStretchBltMode(memory, HALFTONE); // bildet Mittelwerte
             let done = StretchBlt(memory, 0, 0, w, h, screen, rect.x, rect.y, rect.w as i32, rect.h as i32, SRCCOPY) != 0;
+            GdiFlush(); // erst danach stehen die Bildpunkte sicher im Speicher
             let gray = |[b, g, r, _]: &[u8; 4]| ((299 * u32::from(*r) + 587 * u32::from(*g) + 114 * u32::from(*b)) / 1000) as u8;
             let picture = (done && !pixels.is_null())
                 .then(|| std::slice::from_raw_parts(pixels.cast::<[u8; 4]>(), (w * h) as usize).iter().map(gray).collect());
