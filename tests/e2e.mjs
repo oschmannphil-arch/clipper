@@ -71,7 +71,7 @@ function probe(file) {
   const video = out.streams.find((s) => s.codec_type === "video");
   const errors = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-f", "null", "-"], { encoding: "utf8" }).stderr;
   // Helligkeit und Kontrast des letzten Bildes, damit ein schwarzes Bild auffällt.
-  const stats = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vf", "signalstats,metadata=print:file=-", "-an", "-f", "null", "-"], { encoding: "utf8" }).stdout;
+  const stats = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vf", "signalstats,metadata=print:file=-", "-an", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 1e8 }).stdout;
   const last = (key) => Number([...stats.matchAll(new RegExp(`${key}=([\\d.]+)`, "g"))].at(-1)?.[1]);
   // Ohne echten Ton steht in der Datei zwar eine Spur, aber sie ist leer.
   const audible = Math.min(...out.streams.filter((s) => s.codec_type === "audio").map((s) => Number(s.duration)));
