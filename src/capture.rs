@@ -15,9 +15,12 @@ static LOG: OnceLock<File> = OnceLock::new();
 /// Ohne Konsolenfenster ist diese Datei der einzige Ort, an dem ffmpegs Fehler landen.
 pub fn open_log(file: &Path) {
     let _ = std::fs::create_dir_all(file.parent().unwrap());
+    let before = std::fs::read_to_string(file).unwrap_or_default();
     if let Ok(file) = File::create(file) {
         let _ = LOG.set(file);
     }
+    // Nach einem Absturz startet man clipper neu, der Grund soll dann noch da stehen.
+    before.lines().rev().filter(|line| line.contains("Absturz") && !line.contains("Davor")).take(3).for_each(|line| log(&format!("Davor: {line}")));
 }
 
 pub fn log(message: &str) {

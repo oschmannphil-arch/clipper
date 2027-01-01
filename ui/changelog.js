@@ -1,5 +1,14 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.1", changes: [
+    "clipper bleibt in der Taskleiste, wenn es minimiert wird. Bisher verschwand es ganz, auch wenn Windows das Fenster selbst minimiert hat, und sah wie geschlossen aus. Arbeitsspeicher spart es dabei weiter.",
+    "Overwatch und andere Spiele aus Battle.net erkennt clipper jetzt auch im Fenstermodus.",
+    "Im Protokoll steht, welches Spiel erkannt wurde und ob Kills gefunden wurden.",
+  ], en: [
+    "clipper stays in the taskbar when it is minimized. Until now it disappeared completely, even when Windows itself minimized the window, and looked as if it had closed. It still saves memory while minimized.",
+    "clipper now also recognises Overwatch and other Battle.net games in windowed mode.",
+    "The log says which game was recognised and whether kills were found.",
+  ] },
   { version: "1.5.0", changes: [
     "Mehrere Clips auf einmal: Wähl sie mit Strg oder Umschalt + Klick aus und gib allen zusammen einen Tag oder einen Stern.",
     "Zieh einen Clip mit der Maus direkt aus clipper in Discord oder einen Ordner. Das Original bleibt, wo es ist.",

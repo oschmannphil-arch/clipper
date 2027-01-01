@@ -812,11 +812,27 @@ try {
   await sleep(2500);
   await main.screenshot({ path: "bericht/bibliothek.png" });
   await browser.close();
-  ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);';
-    [void][Win.M]::ShowWindowAsync((Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').MainWindowHandle, 6)`);
+  const showAs = (command) => ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);';
+    [void][Win.M]::ShowWindowAsync((Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').MainWindowHandle, ${command})`);
+  showAs(6);
   await until("Browser nach Minimieren beendet", 30, () => !browsers());
   await created(".mp4", () => press("F8"));
   check("Minimiert ohne Browser, Clips gehen weiter", running("clipper") === 1 && running("ffmpeg") === 1);
+  check("Minimiert bleibt clipper in der Taskleiste", windows() === 1);
+  memory("Arbeitsspeicher minimiert");
+  showAs(9);
+  await until("Oberfläche aus der Taskleiste zurück", 30, browsers);
+  await connect();
+  await show();
+  const focused = ps("Add-Type -Namespace Win -Name F -MemberDefinition '[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();'; (Get-Process clipper).MainWindowHandle -eq [Win.F]::GetForegroundWindow()");
+  check("Aus der Taskleiste geöffnet, genau ein Fenster", windows() === 1 && !(await main.evaluate(() => document.hidden)), { focused });
+  await browser.close();
+  showAs(6);
+  await until("Browser wieder beendet", 30, () => !browsers());
+  // Auch der Platzhalter lässt sich schließen, die Aufnahme läuft trotzdem weiter.
+  ps("[void](Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').CloseMainWindow()");
+  await until("Platzhalter zu", 15, () => !windows());
+  check("Aus der Taskleiste geschlossen läuft clipper weiter", running("clipper") === 1 && running("ffmpeg") === 1);
   // Ohne Spiel führt ein Klick auf die Einblendung zum Bearbeiten, auch wenn das Fenster zu ist.
   await sleep(8000); // Die vorige Einblendung würde beim Erscheinen der neuen verschwinden.
   const clicked = pressAnd(`foreach ($i in 1..300) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 30 };

@@ -64,7 +64,8 @@ pub fn detect(exe: &str, title: &str, fullscreen: bool, own: &[String]) -> Optio
     }
     match folder {
         Some(folder) => Some(folder.to_string()),
-        None if fullscreen => Some(stem.to_string()),
+        // Battle.net legt Spiele direkt unter „Programme“ ab, mit diesem Ordner darin.
+        None if fullscreen || path.contains("\\_retail_\\") => Some(stem.to_string()),
         None => None,
     }
 }
@@ -85,6 +86,10 @@ mod tests {
         assert_eq!(d(r"C:\Program Files\Java\bin\javaw.exe", "Editor", false), None);
         assert_eq!(d(r"C:\Spiele\Doom.EXE", "", true), name("Doom"));
         assert_eq!(d(r"C:\Spiele\Doom.EXE", "", false), None);
+        assert_eq!(d(r"C:\Program Files (x86)\Overwatch\_retail_\Overwatch.exe", "", false), name("Overwatch"));
+        assert_eq!(d(r"C:\Program Files (x86)\Overwatch\Overwatch Launcher.exe", "", false), None);
+        // Nur der Dateiname, weil Windows den Pfad nicht verrät.
+        assert_eq!(d("Overwatch.exe", "", true), name("Overwatch"));
         assert_eq!(d(r"C:\Program Files\Google\Chrome\chrome.exe", "", true), None);
         assert_eq!(d(r"C:\Tools\meinspiel.exe", "", false), name("meinspiel"));
         assert_eq!(d("", "", true), name(""));

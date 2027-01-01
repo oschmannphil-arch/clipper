@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use crate::capture::{background, ffmpeg};
+use crate::capture::{background, ffmpeg, log};
 use crate::moments::{Report, Streak};
 use crate::recorder::Recorder;
 use crate::reports::kills;
@@ -337,6 +337,7 @@ impl Tally {
 pub fn watch(game: Game, recorder: &Recorder, reports: &Sender<Report>, playing: &dyn Fn() -> bool) -> io::Result<()> {
     let mut tally = Tally::new(game);
     let mut last = Instant::now();
+    log("Sucht Kills im Bild");
     while playing() {
         // Ist das Spiel zu, soll ein offener Moment gleich gespeichert werden.
         if (0..30).any(|_| {
@@ -351,7 +352,12 @@ pub fn watch(game: Game, recorder: &Recorder, reports: &Sender<Report>, playing:
         };
         let Some((newest, _)) = new.last() else { continue };
         last = *newest;
-        look(game, &header, &new, |picture, at| tally.look(picture, at).into_iter().for_each(|r| drop(reports.send(r))))?;
+        look(game, &header, &new, |picture, at| {
+            for report in tally.look(picture, at) {
+                log("Kill im Bild erkannt");
+                let _ = reports.send(report);
+            }
+        })?;
     }
     Ok(())
 }
