@@ -6,7 +6,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stand: [neu]
+        stand: [neu, alt]
     runs-on: windows-latest
     timeout-minutes: 40
     steps:

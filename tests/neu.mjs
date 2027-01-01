@@ -308,6 +308,7 @@ try {
   const good = (seen, color) => seen.colors.endsWith(color.repeat(10)) && !/[gs]/.test(seen.colors) && seen.fresh > 10 && seen.standbild < 3;
 
   // Das Spiel öffnet ein neues Fenster und lässt das alte stehen: Die Aufnahme des alten zeigt für immer das Menü.
+  const kept = new Set(files(""));
   let at = await stage("Altes Fenster", "flip", "neufenster-oben", 50, 400);
   check("Ein normales Spiel nimmt clipper aus seinem Fenster auf", ways().at(-1) === "Window", ways());
   await buffered(8);
@@ -386,14 +387,15 @@ try {
   // Schließt sich das Spiel, liegt dort sofort der Desktop.
   press("Alt", "F9");
   await sleep(5000);
-  const tape = await created(".mp4", () => { game.kill(); press("F8"); });
+  const earlier = new Set(files());
+  await created(".mp4", () => { game.kill(); press("F8"); });
   await until("Spiel zu", 20, async () => (await state()).game === null);
   await sleep(5000);
-  const ended = files().filter((f) => fs.statSync(f).mtimeMs >= fs.statSync(tape).mtimeMs).map(view);
+  const ended = files().filter((f) => !earlier.has(f)).map(view);
   check("Geht das Spiel zu, endet alles mit dem Spiel und nicht mit dem Desktop", ended.length === 2 && ended.every((seen) => /^r+$/.test(seen.colors)), ended);
 
   // Das Spiel lädt und antwortet Windows nicht. Ab Windows 11 24H2 steht dann die Aufnahme seines Fensters.
-  at = await stage("Haengt", "zwoelf", "haengt", 40, 130);
+  at = await stage("Haengt", "zwoelf", "haengt", 40, 400);
   await at(42);
   // Ein Klick wie von einem ungeduldigen Spieler, darauf legt Windows „Keine Rückmeldung“ darüber.
   for (const second of [43, 46]) { await at(second); pressAnd("[void][Win.K]::SetCursorPos(500, 400); [Win.K]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [Win.K]::mouse_event(4,0,0,0,[UIntPtr]::Zero)"); }
@@ -404,21 +406,18 @@ try {
   await buffered(5);
   await sleep(5000);
   seen = view(await created(".mp4", byClick));
-  // Das Fenster „Keine Rückmeldung“ zeigt mal das laufende Spiel, mal ein altes Bild davon. Im Clip soll sein, was auch der Spieler sieht.
+  // Auf einem zweiten Weg gefilmt, was der Spieler sieht.
   const desktop = "bericht/haengt.mp4";
   execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "gdigrab", "-framerate", "10", "-t", "5", "-i", "desktop", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", desktop]);
   const real = view(desktop);
-  const newest = files(".mp4").sort((x, y) => fs.statSync(y).mtimeMs - fs.statSync(x).mtimeMs)[0];
-  for (const [what, file] of [["clip", newest], ["schirm", desktop]]) {
-    const jpg = spawnSync("ffmpeg", ["-v", "error", "-sseof", "-4.5", "-i", file, "-vf", "fps=1,scale=480:-2,tile=2x2", "-frames:v", "1", "-q:v", "8", "-f", "mjpeg", "-"], { maxBuffer: 1e8 }).stdout.toString("base64");
-    for (let i = 0; i < jpg.length; i += 3000) console.log(`JPG ${what} ${jpg.slice(i, i + 3000)}`);
-  }
-  check("Auch dann ist im Clip, was auf dem Bildschirm zu sehen ist", seen.colors.endsWith(real.colors.at(-1).repeat(10)) && !/[gs]/.test(seen.colors + real.colors) && (real.fresh <= 10 || seen.fresh > 10), { seen, real });
+  check("Auch dann ist das Spiel im Clip", (await state()).game === "Haengt" && [seen, real].every((v) => /r{10}$/.test(v.colors) && !/[gs]/.test(v.colors) && v.fresh > 10), { seen, real });
   check("Kein Clip mit falschem oder stehendem Bild", trouble.length === 0, trouble);
   console.log(fs.readFileSync(log, "utf8").split("\n").filter((line) => /Nimmt auf|ab jetzt|Das Bild|Bild steht|Nichts gesp|Ghost|keine Bilder|unterbrochen|Spiel: /.test(line)).join("\n"));
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
   await quit();
+  // Weiter unten zählen wieder nur die Clips von vorher, und die neueste Aufnahme ist die mit dem Marker.
+  for (const file of files("").filter((f) => !kept.has(f) && fs.statSync(f).isFile())) fs.rmSync(file);
   fs.rmSync(path.join(bin, "ffmpeg.exe"));
   fs.renameSync(path.join(bin, "bild", "echt.exe"), path.join(bin, "ffmpeg.exe"));
   fs.rmSync(path.join(bin, "bild"), { recursive: true });
