@@ -417,6 +417,7 @@ try {
   const good = (seen, color) => seen.colors.endsWith(color.repeat(10)) && !/[gs]/.test(seen.colors) && seen.fresh > 10 && seen.standbild < 3;
 
   // Das Spiel öffnet ein neues Fenster und lässt das alte stehen: Die Aufnahme des alten zeigt für immer das Menü.
+  const kept = new Set(files(""));
   let at = await stage("Altes Fenster", "flip", "neufenster-oben", 50, 400);
   check("Ein normales Spiel nimmt clipper aus seinem Fenster auf", ways().at(-1) === "Window", ways());
   await buffered(8);
@@ -523,6 +524,8 @@ try {
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
   await quit();
+  // Weiter unten zählen wieder nur die Clips von vorher, und die neueste Aufnahme ist die mit dem Marker.
+  for (const file of files("").filter((f) => !kept.has(f) && fs.statSync(f).isFile())) fs.rmSync(file);
   fs.rmSync(path.join(bin, "ffmpeg.exe"));
   fs.renameSync(path.join(bin, "bild", "echt.exe"), path.join(bin, "ffmpeg.exe"));
   fs.rmSync(path.join(bin, "bild"), { recursive: true });
