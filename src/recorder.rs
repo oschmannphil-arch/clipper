@@ -103,6 +103,8 @@ pub struct Recorder {
     hidden: Mutex<Vec<u32>>,
     /// Aufgenommen wird der Bildschirm, und gerade liegt etwas anderes vor dem Spiel.
     covered: AtomicBool,
+    /// Dem Puffer fehlt deshalb das Ende, weiter geht es erst mit dem nächsten Keyframe.
+    cut_off: AtomicBool,
     /// Von welchem Spiel der Inhalt des Puffers ist.
     filled: Mutex<Option<String>>,
     /// Im Puffer ist kein brauchbares Bild, der Grund steht in `blocked`.
@@ -130,6 +132,7 @@ impl Recorder {
             hidden: Mutex::new(Vec::new()),
             place: Mutex::default(),
             covered: AtomicBool::new(false),
+            cut_off: AtomicBool::new(false),
             filled: Mutex::new(None),
             blank: AtomicBool::new(false),
             on_tape_cut: Box::new(on_tape_cut),
@@ -279,9 +282,22 @@ impl Recorder {
                 last_cover = Some(Instant::now());
             }
             // Was jetzt aus dem Encoder kommt, ist etwas älter und zeigt noch kurz, was davor lag.
-            self.covered.store(last_cover.is_some_and(|at| at.elapsed() < NOTICED), Ordering::Relaxed);
+            self.cover(last_cover.is_some_and(|at| at.elapsed() < NOTICED));
             self.fit_buffer();
             std::thread::sleep(Duration::from_millis(700));
+        }
+    }
+
+    /// Merkt sich, ob etwas vor dem Spiel liegt, und wirft weg, was davon schon aufgenommen ist. Nicht erst beim nächsten Bild:
+    /// Steht auf dem Bildschirm alles still, kommt keins mehr.
+    fn cover(&self, covered: bool) {
+        if self.covered.swap(covered, Ordering::Relaxed) || !covered {
+            return;
+        }
+        self.cut_off.store(true, Ordering::Relaxed);
+        self.ring.lock().unwrap().forget(NOTICED);
+        if let Some(tape) = self.tape.lock().unwrap().as_mut() {
+            tape.pending.clear();
         }
     }
 
@@ -398,7 +414,7 @@ impl Recorder {
 
     /// Kommt gerade wirklich etwas in den Puffer?
     pub fn live(&self) -> Result<(), String> {
-        let live = matches!(*self.status.lock().unwrap(), Status::Recording { .. });
+        let live = matches!(*self.status.lock().unwrap(), Status::Recording { .. }) && !self.covered.load(Ordering::Relaxed);
         live.then_some(()).ok_or_else(|| t("Gerade wird nichts aufgenommen.", "Nothing is being recorded right now.").into())
     }
 
@@ -578,8 +594,11 @@ impl Recorder {
                     *self.last_picture.lock().unwrap() = None;
                     self.rate.store(0, Ordering::Relaxed);
                     self.child.lock().unwrap().take().map(|mut c| c.kill().and_then(|()| c.wait()));
+                    let taping = self.taping_seconds().is_some();
                     if let Some(tape) = self.stop_tape() {
                         (self.on_tape_cut)(tape);
+                    } else if taping {
+                        self.announce(t("Die Aufnahme ist leer, vom Spiel kam kein Bild.", "The recording is empty, no picture of the game arrived."));
                     }
                     if self.epoch.load(Ordering::Relaxed) == epoch {
                         capture::log(&format!("Aufnahme unterbrochen: {result:?}"));
@@ -617,6 +636,7 @@ impl Recorder {
         self.ring.lock().unwrap().begin();
         let picture = || *self.last_picture.lock().unwrap() = video.steady.then(Instant::now);
         picture();
+        self.cut_off.store(false, Ordering::Relaxed);
         let mut running = false;
         // Seit wann etwas vor dem Spiel liegt. So lange steht das Bild, und der Ton einer Aufnahme läuft weiter.
         let mut dropped: Option<Instant> = None;
@@ -639,23 +659,17 @@ impl Recorder {
                 capture::log(&format!("{:.0} von {} Bildern pro Sekunde", frames as f64 / since.elapsed().as_secs_f64(), settings.fps));
                 (frames, since) = (0, Instant::now());
             }
-            if starts_picture(packet) {
-                let covered = self.covered.load(Ordering::Relaxed);
-                if covered && dropped.is_none() {
-                    dropped = Some(Instant::now());
-                    self.ring.lock().unwrap().forget(NOTICED);
-                    if let Some(tape) = self.tape.lock().unwrap().as_mut() {
-                        tape.pending.clear();
-                    }
-                    self.set(Status::Waiting);
-                    // Dauert es länger, beginnt der Puffer neu. Ein Auto-Clip muss vorher fertig sein.
-                    let _ = self.reports.send(Report::Over(Instant::now()));
-                } else if !covered && starts_keyframe(packet) && let Some(since) = dropped.take() {
-                    if since.elapsed() > GAP {
-                        self.ring.lock().unwrap().begin();
-                    }
-                    running = false;
+            let covered = self.covered.load(Ordering::Relaxed);
+            if (self.cut_off.swap(false, Ordering::Relaxed) || covered) && dropped.is_none() {
+                dropped = Some(Instant::now());
+                self.set(Status::Waiting);
+                // Dauert es länger, beginnt der Puffer neu. Ein Auto-Clip muss vorher fertig sein.
+                let _ = self.reports.send(Report::Over(Instant::now()));
+            } else if !covered && starts_keyframe(packet) && let Some(since) = dropped.take() {
+                if since.elapsed() > GAP {
+                    self.ring.lock().unwrap().begin();
                 }
+                running = false;
             }
             if dropped.is_some() && is_video(packet) {
                 return true;
@@ -775,6 +789,22 @@ mod tests {
         let moved = Rect { x: 1920, ..window.rect };
         assert!(!recorder.retarget(Some(Target { rect: moved, ..window })));
         assert_eq!(*recorder.place.lock().unwrap(), moved);
+    }
+
+    /// Steht auf dem Bildschirm danach alles still, kommt kein Bild mehr, das noch etwas wegwerfen könnte.
+    #[test]
+    fn what_covered_the_game_is_gone_without_another_picture() {
+        let recorder = Recorder::new(Settings::default(), std::sync::mpsc::channel().0, |_| {});
+        recorder.set(Status::Recording { encoder: Encoder::Cpu, width: 1, height: 1 });
+        tape(&recorder, Picture::Good);
+        let pending = || recorder.tape.lock().unwrap().as_ref().unwrap().pending.len();
+        recorder.tape.lock().unwrap().as_mut().unwrap().pending.push_back((Instant::now(), vec![1]));
+        recorder.cover(false);
+        assert!(recorder.live().is_ok() && pending() == 1);
+        recorder.cover(true);
+        assert!(recorder.live().is_err() && pending() == 0);
+        // Ab jetzt wirft die Aufnahme selbst weg, was kommt.
+        assert!(recorder.cut_off.load(Ordering::Relaxed));
     }
 
     #[test]
