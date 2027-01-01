@@ -42,6 +42,10 @@ function noticeFor({ status, active: s, taken, update }) {
     return [t`Dein PC schafft ${resolution || height}p mit ${fps} Bildern pro Sekunde.` + settings.suits(hz),
       el("button", { onclick: answer({ resolution, fps }) }, t("Übernehmen")), el("button", { className: "quiet", onclick: answer({}) }, t("Nicht jetzt"))];
   }
+  if (status.state === "recording" && status.encoder === "cpu" && s.encoder === "auto" && !localStorage.cpuKnown) {
+    return [t("Die CPU nimmt auf, weil es mit deiner Grafikkarte nicht klappt. Das kostet FPS im Spiel. Oft hilft ein neuer Grafiktreiber."),
+      el("button", { className: "quiet", onclick: () => { localStorage.cpuKnown = 1; draw(); } }, t("Verstanden"))];
+  }
   return null;
 }
 

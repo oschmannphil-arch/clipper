@@ -361,8 +361,11 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Chi
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // Sonst kommt ffmpeg zu spät dran, wenn das Spiel die CPU auslastet.
-        cmd.creation_flags(CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::ABOVE_NORMAL_PRIORITY_CLASS);
+        use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
+        // Mit der Grafikkarte braucht ffmpeg wenig CPU, käme neben einem Spiel aber zu spät dran.
+        // Rechnet die CPU selbst, nähme der Vorrang dem Spiel Bilder weg.
+        let priority = if video.encoder == Encoder::Cpu { NORMAL_PRIORITY_CLASS } else { ABOVE_NORMAL_PRIORITY_CLASS };
+        cmd.creation_flags(CREATE_NO_WINDOW | priority);
     }
     let child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     Ok((child, start))

@@ -205,6 +205,10 @@ try {
   check("Vorschlag nach dem ersten Start", answered, await main.textContent("#notice"));
   if (!(await state()).settings.tuned) await main.click("#notice >> text=Not now");
   await until("Vorschlag beantwortet", 10, async () => (await state()).settings.tuned);
+  // Der Testrechner hat keine Grafikkarte. Das kostet FPS im Spiel, also muss clipper es sagen.
+  const slow = await until("Hinweis zur CPU", 10, async () => (await main.textContent("#notice")).startsWith("The CPU does")).catch(() => false);
+  check("Hinweis, wenn die CPU aufnimmt", slow, await main.textContent("#notice"));
+  if (slow) await main.click("#notice >> text=Got it");
   const english = await main.textContent("#save");
   await settings();
   await main.click('.tab:text-is("App")');

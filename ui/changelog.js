@@ -1,5 +1,12 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.4.2", changes: [
+    "Ältere NVIDIA-Karten wie die GTX 10 nehmen jetzt mit der Grafikkarte auf. Bisher sprang dort die CPU ein, und das kostete FPS im Spiel.",
+    "Muss doch die CPU aufnehmen, bekommt das Spiel mehr Rechenzeit ab, und clipper sagt dir Bescheid.",
+  ], en: [
+    "Older NVIDIA cards such as the GTX 10 series now record with the graphics card. Until now the CPU stepped in, which cost FPS in games.",
+    "If the CPU does have to record, the game gets more computing time, and clipper tells you about it.",
+  ] },
   { version: "1.4.1", changes: [
     "Schneidest du die Stelle mit einem Text oder Zoom weg, verschwindet er mit. Vorher konnte er am Schnitt kurz aufblitzen oder auf dem nächsten Clip landen.",
   ], en: [

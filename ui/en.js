@@ -25,6 +25,8 @@ export default {
   "ffmpeg.exe fehlt. Installiere clipper neu, dann ist es wieder dabei.": "ffmpeg.exe is missing. Reinstall clipper to get it back.",
   "{} ist schon von einem anderen Programm belegt. Wähle in den Einstellungen eine andere Taste.": "Another program already uses {}. Pick a different key in the settings.",
   "{} läuft auf diesem PC nicht. clipper nimmt solange mit der CPU auf.": "{} doesn't work on this PC. clipper records with the CPU for now.",
+  "Die CPU nimmt auf, weil es mit deiner Grafikkarte nicht klappt. Das kostet FPS im Spiel. Oft hilft ein neuer Grafiktreiber.": "The CPU does the recording because it doesn't work with your graphics card. That costs FPS in games. A new graphics driver often helps.",
+  "Verstanden": "Got it",
   "Die Aufnahme läuft über die CPU und kann so ruckeln. Nimm höchstens 1080p mit 60 Bildern.": "The CPU does the recording, so clips may stutter. Use 1080p at 60 fps or less.",
   "Version {} ist da.": "Version {} is available.", "Jetzt installieren": "Install now", "Was ist neu": "What's new",
   "Dein PC schafft {}p mit {} Bildern pro Sekunde.": "Your PC can record {}p at {} fps.",
