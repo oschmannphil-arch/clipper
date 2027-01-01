@@ -1,6 +1,7 @@
-// Testspiel für Messungen: erst "Menü" (blau), ab Sekunde 5 "Spiel" (rot), jedes Bild in anderer Helligkeit.
+// Testspiel: erst "Menü" (blau), ab Sekunde AB (Umgebungsvariable, sonst 5) "Spiel" (rot), jedes Bild in anderer Helligkeit. Endet in Sekunde BIS.
+// Bauen: gcc -O1 -o spiel.exe spiel.c -ld3d11 -ld3d12 -ldxgi -lgdi32
 //   spiel <flip|blt|zwoelf> <randlos|voll|fenster> <ereignis> <titel>     spiel fremd <voll|teil> <aktiv|passiv> <sekunden>
-// Ereignisse in Sekunde 5: nichts, neufenster-weg, neufenster-da, neufenster-zu, aufloesung, haengt, neukette, minimiert
+// Ereignisse in Sekunde AB: nichts, neufenster-weg, neufenster-da, neufenster-oben (ohne Fokus), neufenster-zu, aufloesung, haengt, neukette, minimiert
 #define COBJMACROS
 #define WIDL_C_INLINE_WRAPPERS
 #include <initguid.h>
@@ -9,8 +10,10 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <stdio.h>
+#include <stdlib.h>
 #define OK(x) do { HRESULT r_ = (x); if (FAILED(r_)) { printf("Zeile %d: %08lx\n", __LINE__, r_); ExitProcess(1); } } while (0)
 static const char *api, *art, *was, *titel;
+static DWORD ab = 5000, bis = 14500;
 static volatile HWND win; static volatile LONG neu; static DWORD start; static int W, H;
 static int is(const char *a, const char *b) { return !strcmp(a, b); }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) { if (m == WM_CLOSE) return 0; return DefWindowProcA(h, m, w, l); }
@@ -74,8 +77,8 @@ static DWORD WINAPI draw(void *unused) {
     (void)unused; device(); chain(win);
     int full = 0; BOOL state = 0; DWORD n = 0, last = 99; HWND mine = win;
     for (;; n++) {
-        DWORD t = GetTickCount() - start; if (t > 14500) break;
-        int spiel = t > 5000; float x = 0.45f + 0.5f * (n % 16) / 15;
+        DWORD t = GetTickCount() - start; if (t > bis) break;
+        int spiel = t > ab; float x = 0.45f + 0.5f * (n % 16) / 15;
         if (InterlockedExchange(&neu, 0)) { // neues Fenster, neue Größe oder einfach eine neue Kette
             if (mine != win || is(was, "neukette")) { IDXGISwapChain3_Release(sc); IDXGISwapChain_Release(sc0); if (c11) { ID3D11DeviceContext_ClearState(c11); ID3D11DeviceContext_Flush(c11); } mine = win; chain(win); }
             else OK(IDXGISwapChain3_ResizeBuffers(sc, 0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH));
@@ -106,6 +109,8 @@ int main(int n, char **a) {
     WNDCLASSA c = { .lpfnWndProc = proc, .hInstance = GetModuleHandleA(0), .lpszClassName = "spiel" }; RegisterClassA(&c);
     c.lpszClassName = "gruen"; c.hbrBackground = CreateSolidBrush(RGB(0, 200, 0)); RegisterClassA(&c);
     if (n < 5) return 2;
+    if (getenv("AB")) ab = 1000 * atoi(getenv("AB"));
+    if (getenv("BIS")) bis = 1000 * atoi(getenv("BIS"));
     if (is(a[1], "fremd")) return fremd(a);
     api = a[1]; art = a[2]; was = a[3]; titel = a[4]; start = GetTickCount();
     int f = is(art, "fenster");
@@ -115,10 +120,11 @@ int main(int n, char **a) {
     for (int done = 0, back = 0;; Sleep(5)) {
         MSG m; while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
         DWORD t = GetTickCount() - start;
-        if (t > 5000 && !done) {
+        if (t > ab && !done) {
             done = 1;
             if (!strncmp(was, "neufenster", 10)) {
-                HWND old = win, h = window(titel, 0, 0, W, H, 0); printf("neues Fenster=%lld\n", (long long)(intptr_t)h); win = h; front(h); InterlockedExchange(&neu, 1);
+                int oben = is(was, "neufenster-oben");
+                HWND old = win, h = window(titel, 0, 0, W, H, oben ? WS_EX_TOPMOST | WS_EX_NOACTIVATE : 0); printf("neues Fenster=%lld\n", (long long)(intptr_t)h); win = h; front(oben ? old : h); InterlockedExchange(&neu, 1);
                 if (is(was, "neufenster-weg")) { Sleep(200); ShowWindow(old, SW_HIDE); } else if (is(was, "neufenster-zu")) { Sleep(300); DestroyWindow(old); }
             } else if (is(was, "neukette")) InterlockedExchange(&neu, 1);
             else if (is(was, "aufloesung")) {
@@ -127,9 +133,9 @@ int main(int n, char **a) {
             } else if (is(was, "minimiert")) ShowWindow(win, SW_MINIMIZE);
         }
         static int stuck;
-        if (t > 6000 && !stuck && !strncmp(was, "haengt", 6)) { // Der Hauptfaden lädt etwas, das Bild malt ein anderer Faden weiter.
-            stuck = 1; puts("Hauptfaden antwortet nicht mehr"); Sleep(is(was, "haengt-kurz") ? 6000 : 30000); puts("Hauptfaden antwortet wieder");
+        if (t > ab + 1000 && !stuck && !strncmp(was, "haengt", 6)) { // Der Hauptfaden lädt etwas, das Bild malt ein anderer Faden weiter.
+            stuck = 1; puts("Hauptfaden antwortet nicht mehr"); Sleep(is(was, "haengt-kurz") ? 6000 : bis); puts("Hauptfaden antwortet wieder");
         }
-        if (t > 9000 && !back) { back = 1; if (is(was, "minimiert")) { ShowWindow(win, SW_RESTORE); front(win); } }
+        if (t > ab + 4000 && !back) { back = 1; if (is(was, "minimiert")) { ShowWindow(win, SW_RESTORE); front(win); } }
     }
 }
