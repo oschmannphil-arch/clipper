@@ -418,6 +418,13 @@ try {
   };
   const good = (seen, color) => seen.colors.endsWith(color.repeat(10)) && !/[gs]/.test(seen.colors) && seen.fresh > 10 && seen.standbild < 3;
 
+  // Hängt auch der Bildschirm, kommt vor dem langsamen GDI noch dieser Weg, auch für einen Ausschnitt.
+  const part = "bericht/ausschnitt.mp4";
+  execFileSync(path.join(bin, "ffmpeg.exe"), ["-v", "error", "-y", "-r", "60", "-f", "lavfi", "-i", "ddagrab=framerate=500:dup_frames=0:offset_x=112:offset_y=159:video_size=800x450",
+    "-vf", "hwdownload,format=bgra,format=yuv420p", "-frames:v", "1", "-c:v", "libx264", part]);
+  const shape = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", part], { encoding: "utf8" }).trim();
+  check("Ein Ausschnitt geht ohne GDI", shape === "800,450", shape);
+
   // Das Spiel öffnet ein neues Fenster und lässt das alte stehen: Die Aufnahme des alten zeigt für immer das Menü.
   const kept = new Set(files(""));
   let at = await stage("Altes Fenster", "flip", "neufenster-oben", 50, 400);
