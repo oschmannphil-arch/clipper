@@ -471,9 +471,13 @@ try {
   await main.press("#player-title", "Enter");
   const renamed = path.join(clips, "Test Spiel", "Größter Sieg.mp4");
   await until("umbenannt", 10, () => fs.existsSync(renamed));
-  await main.fill("#player-tags", "sieg, knapp");
-  await main.press("#player-tags", "Enter");
-  await main.click("#player-star");
+  // In einem Schritt, damit der Stern die Schlagwörter sicher noch beim Speichern trifft.
+  await main.evaluate(() => {
+    const tags = document.querySelector("#player-tags");
+    tags.value = "sieg, knapp";
+    tags.dispatchEvent(new Event("change"));
+    document.querySelector("#player-star").click();
+  });
   await until("Favorit", 10, () => { const m = JSON.parse(fs.readFileSync(path.join(clips, ".clipper.json"), "utf8"))["Test Spiel/Größter Sieg.mp4"]; return m?.favorite && m.tags.length === 2; });
   check("Umbenennen, Tags und Favorit", true);
 

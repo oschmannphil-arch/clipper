@@ -90,8 +90,8 @@ function card(clip) {
     el("span", { className: "name" }),
     el("span", { className: "meta" }));
   const check = el("input", { type: "checkbox", className: "check", ariaLabel: t("Auswählen"), onchange: () => toggle(node.clip) });
-  const star = el("button", { className: "star", onclick: () => setFavorite(node.clip) });
-  node.append(open, check, star);
+  const starButton = el("button", { className: "star", onclick: () => save(star, node.clip) });
+  node.append(open, check, starButton);
   return node;
 }
 
@@ -213,11 +213,6 @@ function play(clip) {
   $("player").showModal();
 }
 
-async function setFavorite(clip) {
-  await attempt("describe_clip", { id: clip.id, favorite: !clip.favorite, tags: clip.tags });
-  await refresh();
-}
-
 $("player").onclose = () => {
   // Quelle lösen, sonst hält der WebView die Datei offen.
   const video = $("player-media").querySelector("video");
@@ -228,18 +223,20 @@ $("player").onclose = () => {
 $("player-close").onclick = () => $("player").close();
 
 let saving = Promise.resolve();
-/** Speichert Änderungen am offenen Clip nacheinander. Sonst schreibt ein schneller Klick den Stand von vorher zurück. */
-function save(change) {
-  const clip = playing;
+/** Speichert Änderungen an Clips nacheinander. Sonst schreibt ein schneller Klick den Stand von vorher zurück. */
+function save(change, clip = playing) {
+  const update = () => Object.assign(clip, clips.find((c) => c.id === clip.id));
   const run = async () => {
+    update();
     await change(clip);
     await refresh();
-    Object.assign(clip, clips.find((c) => c.id === clip.id));
+    update();
   };
   return saving = saving.then(run, run);
 }
+const star = (clip) => attempt("describe_clip", { id: clip.id, favorite: !clip.favorite, tags: clip.tags });
 $("player-star").onclick = async () => {
-  await save((clip) => attempt("describe_clip", { id: clip.id, favorite: !clip.favorite, tags: clip.tags }));
+  await save(star);
   drawStar($("player-star"), playing.favorite);
 };
 $("player-title").onchange = async () => {
@@ -258,12 +255,15 @@ export function editClip(id) {
   $("player").close();
   if (clip) edit([clip], t`${nameOf(clip)} bearbeitet`);
 }
-$("player-edit").onclick = () => editClip(playing.id);
-$("player-show").onclick = () => attempt("show_clip", { id: playing.id });
+// Ein neuer Name muss erst gespeichert sein, denn er ändert die id.
+$("player-edit").onclick = async () => { await saving; editClip(playing.id); };
+$("player-show").onclick = async () => { await saving; attempt("show_clip", { id: playing.id }); };
 $("player-copy").onclick = async () => {
+  await saving;
   if (await attempt("copy_clip", { id: playing.id }) !== undefined) toast(t("Kopiert. Mit Strg + V in Discord oder einen Ordner einfügen."));
 };
 $("player-small").onclick = async () => {
+  await saving;
   const info = await attempt("clip_info", { id: playing.id });
   if (!info) return;
   const project = {
@@ -277,9 +277,10 @@ $("player-small").onclick = async () => {
   refresh(id);
 };
 confirmTwice($("player-delete"), async () => {
-  const { id } = playing;
+  const clip = playing;
   $("player").close();
-  await attempt("delete_clips", { ids: [id] });
+  await saving;
+  await attempt("delete_clips", { ids: [clip.id] });
   refresh();
 });
 
@@ -287,6 +288,7 @@ $("player-link").onclick = () => $("link").showModal();
 $("link-cancel").onclick = () => $("link").close();
 $("link-start").onclick = async () => {
   $("link").close();
+  await saving;
   const link = await withJob(t("Clip wird hochgeladen"), false, () =>
     invoke("upload_clip", { id: playing.id, hours: Number($("link-hours").value) }));
   if (link) toast(t`Link kopiert: ${link}`);
