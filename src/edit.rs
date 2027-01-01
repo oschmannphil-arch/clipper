@@ -90,6 +90,17 @@ pub fn info(path: &Path) -> Result<Info, String> {
     if info.width == 0 { Err(t("Diese Datei enthält kein lesbares Video.", "This file has no readable video.").into()) } else { Ok(info) }
 }
 
+/// Schreibt das erste Bild klein nach `out` und gibt die Länge des Clips zurück.
+pub fn still(path: &Path, out: &Path) -> Result<f64, String> {
+    let mut cmd = command("ffmpeg");
+    background(&mut cmd);
+    cmd.args(["-hide_banner", "-y", "-threads", "1", "-i"]).arg(path);
+    cmd.args("-frames:v 1 -vf scale=480:-2 -c:v mjpeg -q:v 4 -f image2 -update 1".split(' ')).arg(out);
+    let output = cmd.stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() { Ok(parse_info(&text).seconds) } else { Err(text.lines().last().unwrap_or_default().into()) }
+}
+
 fn parse_info(text: &str) -> Info {
     let mut info = Info::default();
     for line in text.lines().map(str::trim) {

@@ -572,6 +572,32 @@ try {
   check("Zweiter Start holt das Fenster", true);
   await buffered(3);
   memory("Arbeitsspeicher mit offenem Fenster");
+  // Viele Clips durchscrollen: Die Übersicht darf dafür keine Videos laden.
+  const many = path.join(clips, "Viele");
+  fs.mkdirSync(many);
+  const sample = files()[0];
+  for (let i = 0; i < 60; i++) {
+    fs.copyFileSync(sample, path.join(many, `Nr ${i}.mp4`));
+    fs.utimesSync(path.join(many, `Nr ${i}.mp4`), 1.7e9 + i, 1.7e9 + i);
+  }
+  await show();
+  await main.fill("#search", "viele");
+  await until("60 Kacheln", 10, async () => (await main.locator(".clip").count()) === 60);
+  await main.evaluate(async () => {
+    for (const card of document.querySelectorAll(".clip")) {
+      card.scrollIntoView();
+      for (let i = 0; i < 100 && !card.querySelector("img").naturalWidth; i++) await new Promise((done) => setTimeout(done, 50));
+    }
+  });
+  const cards = await main.evaluate(() => ({ bilder: [...document.querySelectorAll(".clip img")].filter((i) => i.naturalWidth).length,
+    laenge: document.querySelector(".clip .length").textContent, videos: document.querySelectorAll(".clip video").length }));
+  memory("Arbeitsspeicher nach 60 Clips");
+  await main.screenshot({ path: "bericht/viele.png" });
+  check("Übersicht zeigt Bilder statt Videos", cards.bilder === 60 && cards.laenge !== "0:00" && !cards.videos, cards);
+  await main.hover(".clip >> nth=-1");
+  check("Vorschau spielt unter der Maus", await until("Vorschau", 10, () => main.evaluate(() => document.querySelector(".clip video")?.currentTime > 0.2)));
+  await main.fill("#search", "");
+  fs.rmSync(many, { recursive: true, maxRetries: 10, retryDelay: 200 });
   await browser.close();
   ps("[void](Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').CloseMainWindow()");
   await until("Browser beendet", 30, () => !browsers());

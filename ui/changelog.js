@@ -1,5 +1,14 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.3.3", changes: [
+    "Die Übersicht braucht viel weniger RAM: Sie zeigt kleine Bilder und lädt ein Video erst, wenn du mit der Maus darauf gehst oder es öffnest.",
+    "Schlagwörter gehen nicht mehr verloren, wenn du direkt danach auf den Stern klickst.",
+    "„Bearbeiten“ und „Kopieren“ klappen auch sofort nach dem Umbenennen.",
+  ], en: [
+    "The library uses far less memory: it shows small images and only loads a video when you hover over it or open it.",
+    "Tags no longer get lost when you click the star right after typing them.",
+    "Edit and copy work right after renaming, too.",
+  ] },
   { version: "1.3.2", changes: [
     "Der Ton beim Speichern hat einen eigenen Lautstärkeregler. Beim Loslassen hörst du ihn zur Probe.",
   ], en: [

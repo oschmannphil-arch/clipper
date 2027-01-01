@@ -296,7 +296,7 @@ fn pick_music(handle: AppHandle) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Die Oberfläche darf nur Dateien aus dem Clip-Ordner laden.
+/// Die Oberfläche darf nur Clips und ihre Standbilder laden.
 fn allow_playback(handle: &AppHandle, dir: &Path) -> Outcome {
     std::fs::create_dir_all(dir)
         .map_err(|e| e.to_string())
@@ -516,6 +516,15 @@ fn upload_clip(app: State<App>, id: String, hours: u32) -> Outcome<String> {
     let link = share::upload(&clips::find(&app.settings().dir, &id)?.path, hours)?;
     share::copy_text(&link)?;
     Ok(link)
+}
+
+fn stills(handle: &AppHandle) -> Outcome<PathBuf> {
+    Ok(handle.path().app_cache_dir().map_err(|e| e.to_string())?.join("stills"))
+}
+
+#[tauri::command(async)]
+fn still(handle: AppHandle, app: State<App>, id: String) -> Outcome<clips::Still> {
+    clips::still(&app.settings().dir, &stills(&handle)?, &id)
 }
 
 #[tauri::command(async)]
@@ -804,8 +813,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let settings_file = app.path().app_config_dir()?.join("settings.json");
     let settings = Settings::load(&settings_file);
     text::set(settings.language);
-    if let Err(e) = allow_playback(&handle, &settings.dir) {
-        capture::log(&e);
+    for dir in [&settings.dir, &stills(&handle)?] {
+        if let Err(e) = allow_playback(&handle, dir) {
+            capture::log(&e);
+        }
     }
     let taken = register_hotkeys(&handle, &settings);
 
@@ -905,7 +916,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             state, choices, set_settings, set_paused, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
-            rename_clip, describe_clip, delete_clips, show_clip, copy_clip, upload_clip, clip_info, export,
+            rename_clip, describe_clip, delete_clips, show_clip, copy_clip, upload_clip, still, clip_info, export,
             cancel_export, open_folder, open_log, check_update, install_update, set_editing, suggest, take_open
         ])
         .on_window_event(|window, event| {

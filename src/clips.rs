@@ -231,6 +231,38 @@ fn add_as(
     done
 }
 
+#[derive(Debug, Serialize)]
+pub struct Still {
+    path: PathBuf,
+    seconds: f64,
+}
+
+/// Kleines Standbild und Länge für die Übersicht. Entsteht, wenn der Clip dort zum ersten Mal zu sehen ist.
+pub fn still(dir: &Path, stills: &Path, id: &str) -> Result<Still, String> {
+    // Übersteht auch das Umbenennen.
+    let key = |c: &Clip| format!("{}-{}_", c.created, c.bytes);
+    let clip = find(dir, id)?;
+    let mine = key(&clip);
+    std::fs::create_dir_all(stills).map_err(|e| e.to_string())?;
+    let files: Vec<PathBuf> = std::fs::read_dir(stills).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let name = |path: &Path| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    for path in &files {
+        if let Some(seconds) = name(path).strip_prefix(&mine).and_then(|s| s.parse().ok()) {
+            return Ok(Still { path: path.clone(), seconds });
+        }
+    }
+    let keys: Vec<String> = list(dir).iter().map(key).collect();
+    for path in files.iter().filter(|p| !keys.iter().any(|k| name(p).starts_with(k))) {
+        let _ = std::fs::remove_file(path);
+    }
+
+    let part = stills.join(format!("{mine}.part"));
+    let seconds = crate::edit::still(&clip.path, &part)?;
+    let path = stills.join(format!("{mine}{seconds:.2}.jpg"));
+    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    Ok(Still { path, seconds })
+}
+
 pub fn rename(dir: &Path, id: &str, title: &str) -> Result<String, String> {
     let clip = find(dir, id)?;
     let title = safe_name(title);
@@ -428,6 +460,23 @@ mod tests {
             file.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
             id
         }
+    }
+
+    #[test]
+    fn stills_are_made_once_and_cleaned_up() {
+        let (dir, stills) = (Temp::new("standbild"), Temp::new("standbilder"));
+        let id = add(&dir.0, Some("Spiel"), Some("a"), Kind::Clip, |out| {
+            let made = ffmpeg("-y -f lavfi -i testsrc2=s=640x360:r=30 -t 2 -f mp4").arg(out).status().unwrap();
+            made.success().then_some(()).ok_or_else(write_failed)
+        });
+        std::fs::write(stills.0.join("1-2_3.00.jpg"), "verwaist").unwrap();
+        let first = still(&dir.0, &stills.0, &id.clone().unwrap()).unwrap();
+        assert!((first.seconds - 2.0).abs() < 0.1 && std::fs::metadata(&first.path).unwrap().len() > 1000, "{first:?}");
+        assert_eq!(std::fs::read_dir(&stills.0).unwrap().count(), 1);
+        std::fs::write(&first.path, "unberührt").unwrap();
+        let renamed = rename(&dir.0, &id.unwrap(), "b").unwrap();
+        assert_eq!(std::fs::read_to_string(still(&dir.0, &stills.0, &renamed).unwrap().path).unwrap(), "unberührt");
+        assert!(still(&dir.0, &stills.0, "Spiel/weg.mp4").is_err());
     }
 
     use std::fs::File;

@@ -62,31 +62,54 @@ function drawRail() {
 
 /* Kacheln */
 
-const lazy = new IntersectionObserver((entries) => {
-  for (const { isIntersecting, target } of entries) {
-    if (!isIntersecting) continue;
-    lazy.unobserve(target);
-    target.src = target.dataset.src;
+/* Die Kacheln zeigen kleine Bilddateien. Geladene Videos bräuchten bei vielen Clips schnell über 1 GB RAM, deshalb
+   lädt eins erst unter der Maus. */
+const waiting = new Set();
+let drawing = false;
+async function drawStills() {
+  if (drawing) return;
+  drawing = true;
+  for (const image of waiting) {
+    waiting.delete(image);
+    await image.load();
   }
+  drawing = false;
+}
+const lazy = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target } of entries) waiting[isIntersecting && !target.src ? "add" : "delete"](target);
+  drawStills();
 }, { rootMargin: "300px" });
+
+/** Löst auch die Datei, der WebView hielte sie sonst offen. */
+function unload(video) {
+  video.remove();
+  video.removeAttribute("src");
+  video.load();
+}
 
 function card(clip) {
   const length = el("span", { className: "length", hidden: true });
-  let media;
+  const image = el("img", { alt: "" });
+  const frame = el("span", { className: "frame" }, image, length);
   const node = el("article", { className: "clip" });
-  if (clip.kind === "screenshot") {
-    media = el("img", { alt: "" });
-    media.dataset.src = convertFileSrc(clip.path);
-  } else {
-    media = el("video", { muted: true, loop: true, playsInline: true, preload: "metadata", tabIndex: -1, onerror: playAsBlob });
-    media.dataset.src = `${convertFileSrc(clip.path)}#t=0.1`;
-    media.onloadedmetadata = () => { length.textContent = clock(media.duration); length.hidden = false; };
-    node.onmouseenter = () => media.play().catch(() => {});
-    node.onmouseleave = () => { media.pause(); media.currentTime = 0.1; };
+  image.load = async () => {
+    const still = await invoke("still", { id: clip.id }).catch(() => null);
+    if (!still) return;
+    image.src = convertFileSrc(still.path);
+    length.textContent = clock(still.seconds);
+    length.hidden = !still.seconds;
+  };
+  if (clip.kind !== "screenshot") {
+    const stop = () => frame.querySelectorAll("video").forEach(unload);
+    node.onmouseenter = () => {
+      stop();
+      image.after(el("video", { muted: true, autoplay: true, loop: true, onerror: playAsBlob, src: convertFileSrc(clip.path) }));
+    };
+    node.onmouseleave = stop;
   }
-  lazy.observe(media);
+  lazy.observe(image);
   const open = el("button", { className: "open", onclick: () => (chosen.size ? toggle(clip) : play(node.clip)) },
-    el("span", { className: "frame" }, media, length),
+    frame,
     el("span", { className: "name" }),
     el("span", { className: "meta" }));
   const check = el("input", { type: "checkbox", className: "check", ariaLabel: t("Auswählen"), onchange: () => toggle(node.clip) });
@@ -214,9 +237,7 @@ function play(clip) {
 }
 
 $("player").onclose = () => {
-  // Quelle lösen, sonst hält der WebView die Datei offen.
-  const video = $("player-media").querySelector("video");
-  if (video) { video.removeAttribute("src"); video.load(); }
+  $("player-media").querySelectorAll("video").forEach(unload);
   $("player-media").replaceChildren();
   refresh();
 };
