@@ -449,13 +449,14 @@ try {
     await until(`Quelle ${kind}`, 40, async () => { const s = await state(); return s.status.state === "recording" && s.buffered >= 5; });
   };
   /** Öffnet ein fremdes Fenster über dem Spiel und wartet, bis es wirklich zu sehen ist. Das dauert auf dem Testrechner verschieden lange. */
-  const visit = async (size) => {
-    const [began, window] = [Date.now(), spawn(discord, ["fremd", size, "aktiv", "90"], { stdio: "ignore" })];
+  const visit = async (size, how = "aktiv") => {
+    const [began, window] = [Date.now(), spawn(discord, ["fremd", size, how, "90"], { stdio: "ignore" })];
     await until("Discord ist zu sehen", 40, () => ps("(Get-Process Discord).MainWindowTitle") === "Fremdes Fenster");
     console.log(`       Discord (${size}) nach ${Date.now() - began} ms zu sehen`);
     return window;
   };
-  const visitor = await visit("voll");
+  // In Discord tut sich immer etwas. Steht alles still, liefert Windows kein neues Bild, und ffmpeg behält das letzte noch für sich.
+  const visitor = await visit("voll", "belebt");
   await sleep(6000);
   seen = view(await created(".mp4", () => press("F8")));
   check("Mit „Spiel, sonst Hauptbildschirm“ läuft es weiter, und Discord ist dabei", /r.*g{15}$/.test(seen.colors) && (await state()).status.state === "recording", { ...seen, status: (await state()).status });

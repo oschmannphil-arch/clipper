@@ -167,6 +167,7 @@ fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
             if primary {
                 // Im eigenen Takt schläft ddagrab, unter Windows bis zu 16 ms zu lang, und Bilder kommen doppelt.
                 // So schnell und ohne `dup_frames` wartet es dagegen auf jedes neue Bild von Windows.
+                // shortcut: Steht auf dem Bildschirm alles still, bleiben das letzte Bild und der Ton danach bis zur nächsten Änderung in ffmpeg.
                 let args = format!("-r {fps} -f lavfi -i ddagrab=framerate=500:dup_frames=0");
                 let dda = Input { label: "dda", args, gpu: true, scale, steady: false };
                 // gfxcapture verkleinert gleich selbst, malt unter Windows 10 aber einen gelben Rahmen.
