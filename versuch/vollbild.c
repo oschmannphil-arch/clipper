@@ -14,7 +14,7 @@ int main(int argc, char **argv) {
     int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
     HWND win = CreateWindowExA(0, "spiel", "spielfenster", WS_POPUP | WS_VISIBLE, 0, 0, w, h, 0, 0, c.hInstance, 0);
     SetForegroundWindow(win);
-    int flip = argc > 1 && !strcmp(argv[1], "flip");
+    int sync = argc > 1 && !strcmp(argv[1], "sync"), flip = sync || argc > 1 && !strcmp(argv[1], "flip");
     DXGI_SWAP_CHAIN_DESC d = { .BufferDesc = { .Width = w, .Height = h, .Format = DXGI_FORMAT_R8G8B8A8_UNORM }, .SampleDesc = { 1, 0 },
         .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, .BufferCount = flip ? 2 : 1, .OutputWindow = win, .Windowed = TRUE,
         .SwapEffect = flip ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_DISCARD, .Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH };
@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
         }
         float v = 0.5f + 0.5f * (n % 16) / 15, color[4] = { full ? v : 0, 0, full ? 0 : v, 1 };
         ID3D11DeviceContext_ClearRenderTargetView(ctx, rt, color);
-        r = IDXGISwapChain_Present(sc, 0, 0);
+        r = IDXGISwapChain_Present(sc, sync, 0);
         n++;
         if (t > 11000) SetCursorPos(w / 2 + n % 50, h / 2);
         if (t / 1000 != last && (t / 1000 < 8 || t / 1000 % 5 == 0)) {
