@@ -200,7 +200,7 @@ export const videosFor = () => clips.filter((c) => c.kind !== "screenshot");
 export { nameOf };
 
 function play(clip) {
-  playing = clip;
+  playing = { ...clip };
   const src = convertFileSrc(clip.path);
   const video = clip.kind !== "screenshot";
   $("player-media").replaceChildren(video
@@ -226,24 +226,30 @@ $("player").onclose = () => {
   refresh();
 };
 $("player-close").onclick = () => $("player").close();
+
+let saving = Promise.resolve();
+/** Speichert Änderungen am offenen Clip nacheinander. Sonst schreibt ein schneller Klick den Stand von vorher zurück. */
+function save(change) {
+  const clip = playing;
+  const run = async () => {
+    await change(clip);
+    await refresh();
+    Object.assign(clip, clips.find((c) => c.id === clip.id));
+  };
+  return saving = saving.then(run, run);
+}
 $("player-star").onclick = async () => {
-  await setFavorite(playing);
-  playing = clips.find((c) => c.id === playing.id) ?? playing;
+  await save((clip) => attempt("describe_clip", { id: clip.id, favorite: !clip.favorite, tags: clip.tags }));
   drawStar($("player-star"), playing.favorite);
 };
 $("player-title").onchange = async () => {
-  const id = await attempt("rename_clip", { id: playing.id, title: $("player-title").value });
-  if (id) {
-    await refresh();
-    playing = clips.find((c) => c.id === id) ?? playing;
-  }
+  const title = $("player-title").value;
+  await save(async (clip) => { clip.id = await attempt("rename_clip", { id: clip.id, title }) ?? clip.id; });
   $("player-title").value = playing.title;
 };
-$("player-tags").onchange = async () => {
+$("player-tags").onchange = () => {
   const tags = $("player-tags").value.split(",").map((name) => name.trim()).filter(Boolean);
-  await attempt("describe_clip", { id: playing.id, favorite: playing.favorite, tags });
-  await refresh();
-  playing = clips.find((c) => c.id === playing.id) ?? playing;
+  save((clip) => attempt("describe_clip", { id: clip.id, favorite: clip.favorite, tags }));
 };
 for (const id of ["player-title", "player-tags"]) $(id).onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };
 
