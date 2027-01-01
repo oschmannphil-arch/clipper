@@ -717,7 +717,8 @@ impl Recorder {
 }
 
 /// Liegt länger etwas vor dem Spiel, beginnt der Puffer danach neu. Sonst bestünde ein Clip vor allem aus einem Standbild.
-const GAP: Duration = Duration::from_secs(5);
+/// Bis es danach weitergeht, dauert es selbst bis zu zwei Sekunden.
+const GAP: Duration = Duration::from_secs(7);
 
 /// So lange dauert es höchstens, bis auffällt, dass etwas vor dem Spiel liegt.
 const NOTICED: Duration = Duration::from_secs(1);
