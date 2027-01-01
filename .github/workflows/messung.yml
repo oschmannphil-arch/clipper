@@ -1,23 +1,11 @@
-name: Ruckeln unter Volllast
+name: Messung
 on: push
 permissions: {}
 jobs:
-  messen:
+  ziehen:
     runs-on: windows-latest
-    timeout-minutes: 6
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [spiel, schirm]
-        round: [1, 2]
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - shell: pwsh
-        run: |
-          choco install ffmpeg --version 8.1 --no-progress -y | Select-Object -Last 1
-          curl.exe -sSLo setup.exe https://github.com/oschmannphil-arch/clipper/releases/download/v1.4.1/clipper_1.4.1_x64-setup.exe
-          Start-Process ./setup.exe -ArgumentList /S -Wait
-          node takt.mjs
-        env:
-          SOURCE: ${{ matrix.source }}
-          ROUND: ${{ matrix.round }}
+        run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File ziehen.ps1
