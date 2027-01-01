@@ -16,7 +16,8 @@ pub struct Rect {
 pub enum Grab {
     Screen { handle: isize, primary: bool },
     Window { handle: isize },
-    /// Hauptbildschirm, solange ein Spiel ihn im exklusiven Vollbild für sich allein hat.
+    /// Ein Spiel hat den Bildschirm im exklusiven Vollbild für sich allein und malt an Windows vorbei. Das Bild davon ist
+    /// Glückssache: mal das Spiel, mal Schwarz, mal der Desktop dahinter mit allem, was dort offen ist.
     Exclusive,
 }
 
@@ -95,12 +96,17 @@ impl Watcher {
     }
 
     /// Ziel für die Einstellung, `None` heißt warten (kein Spiel, Fenster zu oder minimiert).
-    pub fn resolve(&mut self, source: &Source, own: &[String]) -> Option<Target> {
+    /// `hidden` sind Spiele, bei denen die Aufnahme des Fensters nicht zeigt, was auf dem Bildschirm ist.
+    pub fn resolve(&mut self, source: &Source, own: &[String], hidden: &[String]) -> Option<Target> {
         self.update_game(own);
         let mut target = self.choose(source)?;
-        // shortcut: nur auf dem Hauptbildschirm, denn ddagrab zählt die anderen nicht wie Windows
-        if platform::exclusive() && platform::monitors().iter().any(|m| m.primary && m.rect == target.rect) {
-            target.grab = Grab::Exclusive;
+        if let Some((window, _)) = &self.game && window.rect == target.rect && platform::exclusive() {
+            (target.grab, target.pid) = (Grab::Exclusive, Some(window.pid));
+        } else if target.game.as_ref().is_some_and(|game| hidden.contains(game))
+            && let Some(screen) = screen_behind(&target)
+        {
+            // Liegt etwas anderes davor, geht das keinen etwas an.
+            return platform::foreground().is_some_and(|w| Some(w.pid) == target.pid || !overlap(w.rect, target.rect)).then_some(screen);
         }
         Some(target)
     }
@@ -142,6 +148,18 @@ impl Watcher {
     }
 }
 
+/// Derselbe Ausschnitt als Bildschirm, wenn das Fenster einen ganz füllt.
+pub fn screen_behind(target: &Target) -> Option<Target> {
+    let Grab::Window { .. } = target.grab else { return None };
+    let monitor = platform::monitors().into_iter().find(|m| m.rect == target.rect)?;
+    Some(Target { grab: Grab::Screen { handle: monitor.handle, primary: monitor.primary }, ..target.clone() })
+}
+
+fn overlap(a: Rect, b: Rect) -> bool {
+    let apart = |a: i32, a_size: u32, b: i32, b_size: u32| a + a_size as i32 <= b || b + b_size as i32 <= a;
+    !apart(a.x, a.w, b.x, b.w) && !apart(a.y, a.h, b.y, b.h)
+}
+
 fn window_target(window: &Window, game: Option<String>) -> Option<Target> {
     if window.minimized || window.rect.w < 64 || window.rect.h < 64 {
         return None;
@@ -156,9 +174,53 @@ fn window_target(window: &Window, game: Option<String>) -> Option<Target> {
     Some(Target { grab, rect: window.rect, pid: Some(window.pid), game })
 }
 
+/// So merkt sich Windows den Haken „Vollbildoptimierungen deaktivieren“ in den Eigenschaften eines Programms. Ohne ihn
+/// malt auch ein Spiel im Vollbild so, dass man es aufnehmen kann.
+#[cfg(any(windows, test))]
+const UNOPTIMIZED: &str = "DISABLEDXMAXIMIZEDWINDOWEDMODE";
+
+/// Gilt ein Haken bei `ticked` auch für `exe`? Programme vererben ihn an alles, was sie starten, und der Starter eines
+/// Spiels liegt im selben Ordner oder darüber.
+#[cfg(any(windows, test))]
+fn inherits(exe: &str, ticked: &str) -> bool {
+    let folder = ticked.rfind('\\').map_or(ticked, |end| &ticked[..=end]).to_lowercase();
+    folder.contains('\\') && exe.to_lowercase().starts_with(&folder)
+}
+
+/// Was vom Eintrag bleibt, wenn der Haken weg ist.
+#[cfg(any(windows, test))]
+fn untick(layers: &str) -> Option<String> {
+    let rest: Vec<&str> = layers.split_whitespace().filter(|flag| *flag != UNOPTIMIZED).collect();
+    (rest.iter().any(|flag| *flag != "~")).then(|| rest.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_on_the_next_display_covers_nothing() {
+        let screen = Rect { x: 0, y: 0, w: 2560, h: 1440 };
+        assert!(!overlap(screen, Rect { x: 2560, y: 0, w: 1920, h: 1080 }));
+        assert!(!overlap(Rect { x: -1920, y: 100, w: 1920, h: 1080 }, screen));
+        assert!(overlap(screen, Rect { x: 2500, y: 1400, w: 800, h: 600 }));
+    }
+
+    #[test]
+    fn finds_the_tick_that_makes_a_game_black() {
+        let game = r"D:\Steam\steamapps\common\FPSAimTrainer\FPSAimTrainer\Binaries\Win64\FPSAimTrainer-Win64-Shipping.exe";
+        assert!(inherits(game, game));
+        assert!(inherits(game, r"d:\steam\steamapps\common\fpsaimtrainer\FPSAimTrainer.exe"));
+        assert!(!inherits(game, r"D:\Steam\steamapps\common\Anderes Spiel\spiel.exe"));
+        assert!(!inherits("FPSAimTrainer-Win64-Shipping.exe", "spiel.exe"));
+        assert_eq!(untick("~ DISABLEDXMAXIMIZEDWINDOWEDMODE"), None);
+        assert_eq!(untick("~ RUNASADMIN DISABLEDXMAXIMIZEDWINDOWEDMODE HIGHDPIAWARE").as_deref(), Some("~ RUNASADMIN HIGHDPIAWARE"));
+    }
+}
+
 #[cfg(windows)]
 pub use platform::is_key_down;
-pub use platform::{BORDERLESS_WINDOW_CAPTURE, monitors, refresh_rate, documents, steam_folder, windows};
+pub use platform::{BORDERLESS_WINDOW_CAPTURE, documents, monitors, optimize, refresh_rate, steam_folder, unoptimized, windows};
 
 #[cfg(windows)]
 #[allow(non_snake_case)]
@@ -167,10 +229,13 @@ mod platform {
     use std::ptr::null_mut;
 
     use windows_sys::Wdk::Graphics::Direct3D::D3DKMTCheckExclusiveOwnership;
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
-    use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegEnumValueW, RegGetValueW,
+        RegOpenKeyExW, RegSetKeyValueW,
+    };
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -179,7 +244,7 @@ mod platform {
     };
     use windows_sys::core::{PCWSTR, w};
 
-    use super::{Monitor, Rect, Window, say};
+    use super::{Monitor, Rect, UNOPTIMIZED, Window, inherits, say, untick};
 
     fn rect(r: RECT) -> Rect {
         Rect { x: r.left, y: r.top, w: (r.right - r.left).max(0) as u32, h: (r.bottom - r.top).max(0) as u32 }
@@ -205,6 +270,56 @@ mod platform {
     pub fn documents() -> Option<std::path::PathBuf> {
         let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders");
         registry(HKEY_CURRENT_USER, key, w!("Personal")).map(Into::into)
+    }
+
+    const LAYERS: PCWSTR = w!("Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers");
+
+    /// Programme, bei denen „Vollbildoptimierungen deaktivieren“ angehakt ist und das auch für das Spiel gilt.
+    // shortcut: nur der Haken für den eigenen Benutzer, der für alle Benutzer bräuchte Administratorrechte
+    pub fn unoptimized(pid: u32) -> Vec<String> {
+        let exe = exe_of(pid);
+        let mut list = Vec::new();
+        unsafe {
+            let mut key: HKEY = null_mut();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, LAYERS, 0, KEY_READ, &mut key) != 0 {
+                return list;
+            }
+            for index in 0.. {
+                let mut name = [0u16; 1024];
+                let mut size = name.len() as u32;
+                match RegEnumValueW(key, index, name.as_mut_ptr(), &mut size, null_mut(), null_mut(), null_mut(), null_mut()) {
+                    0 if inherits(&exe, &text(&name)) => {
+                        let flags = registry(HKEY_CURRENT_USER, LAYERS, name.as_ptr()).unwrap_or_default();
+                        if flags.split_whitespace().any(|flag| flag == UNOPTIMIZED) {
+                            list.push(text(&name));
+                        }
+                    }
+                    0 | ERROR_MORE_DATA => {}
+                    _ => break,
+                }
+            }
+            RegCloseKey(key);
+        }
+        list
+    }
+
+    /// Nimmt den Haken weg. Es gilt ab dem nächsten Start des Spiels.
+    pub fn optimize(ticked: &[String]) -> std::io::Result<()> {
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        for exe in ticked {
+            let name = wide(exe);
+            let Some(flags) = registry(HKEY_CURRENT_USER, LAYERS, name.as_ptr()) else { continue };
+            let result = match untick(&flags).map(|rest| wide(&rest)) {
+                Some(rest) => unsafe {
+                    RegSetKeyValueW(HKEY_CURRENT_USER, LAYERS, name.as_ptr(), REG_SZ, rest.as_ptr().cast(), size_of_val(&rest[..]) as u32)
+                },
+                None => unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, LAYERS, name.as_ptr()) },
+            };
+            if result != 0 {
+                return Err(std::io::Error::from_raw_os_error(result as i32));
+            }
+        }
+        Ok(())
     }
 
     /// Ab Windows 11 lässt sich der gelbe Aufnahmerahmen abschalten.
@@ -385,5 +500,13 @@ mod platform {
 
     pub fn refresh(_: &Window) -> Option<Window> {
         None
+    }
+
+    pub fn unoptimized(_: u32) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub fn optimize(_: &[String]) -> std::io::Result<()> {
+        Ok(())
     }
 }

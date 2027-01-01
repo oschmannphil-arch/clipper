@@ -16,6 +16,7 @@ function statusText({ status, buffered, buffer_seconds, game, taping }) {
     }
     case "paused": return t("Puffer ausgeschaltet");
     case "waiting": return t(view.settings.source.kind === "window" ? "Wartet auf das Fenster" : "Wartet auf ein Spiel");
+    case "blocked": return t("Kein Bild vom Spiel");
     case "starting": return t("Puffer startet");
     default: return t("Puffer steht");
   }
@@ -25,11 +26,14 @@ function statusText({ status, buffered, buffer_seconds, game, taping }) {
 function noticeFor({ status, active: s, taken, update, blocked }) {
   if (status.state === "noFfmpeg") return [t("ffmpeg.exe fehlt. Installiere clipper neu, dann ist es wieder dabei.")];
   if (status.state === "failed") return [status.message];
+  if (blocked) {
+    const fix = el("button", { onclick: () => attempt("untick").then(refreshState) }, t("Haken entfernen"));
+    return blocked.ticked.length ? [blocked.message, fix] : [blocked.message];
+  }
   if (update) {
     return [t`Version ${update.version} ist da.`, el("button", { onclick: settings.installUpdate }, t("Jetzt installieren")),
       el("button", { className: "quiet", onclick: settings.showChangelog }, t("Was ist neu"))];
   }
-  if (blocked) return [blocked];
   if (taken.length) return [t`${taken.map(keyName).join(t(" und "))} ist schon von einem anderen Programm belegt. Wähle in den Einstellungen eine andere Taste.`];
   if (status.state === "recording" && s.encoder !== "auto" && s.encoder !== status.encoder) {
     return [t`${settings.encoderName(s.encoder)} läuft auf diesem PC nicht. clipper nimmt solange mit der CPU auf.`];

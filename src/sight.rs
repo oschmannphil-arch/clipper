@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use crate::capture::{background, ffmpeg, log};
+use crate::capture::{THUMB, background, ffmpeg, log};
 use crate::moments::{Report, Streak};
 use crate::recorder::Recorder;
 use crate::reports::kills;
@@ -393,21 +393,38 @@ fn look(game: Game, header: &[u8], new: &[(Instant, Chunk)], mut each: impl FnMu
     child.wait().map(drop)
 }
 
-/// Ist das Bild schwarz, vom Mauszeiger abgesehen?
+/// Ist das Bild schwarz, vom Mauszeiger abgesehen? Selbst ein Spiel mit schwarzem Hintergrund hat mit Punkten, Zeit und
+/// Zielen mehr Helles.
 pub fn black(header: &[u8], chunk: &Chunk) -> io::Result<bool> {
-    // `area` mittelt, so bleibt vom Zeiger nur ein kleiner heller Fleck. Selbst ein Spiel mit schwarzem Hintergrund
-    // hat mit Punkten, Zeit und Zielen mehr davon.
-    let mut cmd = ffmpeg(
-        "-threads 1 -filter_threads 1 -f mpegts -i pipe:0 -map 0:v:0 -frames:v 1 -vf scale=64:36:flags=area -f rawvideo -pix_fmt gray pipe:1",
-    );
+    let gray = thumb(&[header, first_picture(chunk)])?;
+    Ok(!gray.is_empty() && gray.iter().filter(|v| **v > 2).count() < 10)
+}
+
+/// Das letzte Bild aus dem Strom, verkleinert auf `THUMB`.
+fn thumb(stream: &[&[u8]]) -> io::Result<Vec<u8>> {
+    let mut cmd = ffmpeg(&format!("-threads 1 -filter_threads 1 -f mpegts -i pipe:0 -map 0:v:0 -vf {THUMB}"));
     background(&mut cmd);
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let mut stdin = child.stdin.take().unwrap();
-    // Das graue Bild passt in die Pipe, ffmpeg wartet also beim Schreiben nie auf uns.
-    let _ = stdin.write_all(header).and_then(|_| stdin.write_all(first_picture(chunk)));
-    drop(stdin);
-    let gray = child.wait_with_output()?.stdout;
-    Ok(!gray.is_empty() && gray.iter().filter(|v| **v > 2).count() < 10)
+    let (mut stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let mut gray = Vec::new();
+    std::thread::scope(|scope| {
+        // Bei Fehlern ist die Pipe zu, dann kommt auch kein Bild heraus.
+        scope.spawn(move || stream.iter().try_for_each(|part| stdin.write_all(part)));
+        { stdout }.read_to_end(&mut gray)
+    })?;
+    child.wait()?;
+    Ok(gray.split_off(gray.len().saturating_sub(64 * 36)))
+}
+
+/// Zeigt der Bildschirm etwas ganz anderes als das Ende der Aufnahme?
+pub fn outdated(recorded: &[Chunk], screen: &[u8]) -> io::Result<bool> {
+    let recorded = thumb(&recorded.iter().map(|chunk| &chunk[..]).collect::<Vec<_>>())?;
+    Ok(recorded.len() == screen.len() && differs(&recorded, screen))
+}
+
+/// Meldungen am Rand oder ein anderer Farbraum genügen nicht.
+fn differs(a: &[u8], b: &[u8]) -> bool {
+    a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 24).count() > a.len() / 4
 }
 
 /// Bis zum zweiten Bild eines Abschnitts.
@@ -551,6 +568,20 @@ mod tests {
         assert!(check(",drawbox=905:607:48:48:white:fill"));
         // Dunkles Szenario: nur Ziele, Punkte und Zeit.
         assert!(!check(",drawbox=905:607:48:48:red:fill,drawbox=300:200:48:48:red:fill,drawbox=900:20:140:30:gray:fill"));
+    }
+
+    #[test]
+    fn a_frozen_recording_differs_from_the_screen() {
+        // Erst rot, zuletzt grau: Es zählt das letzte Bild.
+        let args = "-loglevel error -f lavfi -i color=red:s=640x360:r=5:d=1,tpad=stop_duration=1:color=gray \
+                    -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f mpegts -";
+        let stream = Chunk::from(Command::new("ffmpeg").args(args.split_whitespace().filter(|a| *a != "\\")).output().unwrap().stdout);
+        let mut menu = vec![127; 64 * 36];
+        // Eine Meldung in der Ecke ändert nichts.
+        menu[..200].fill(255);
+        assert!(!outdated(std::slice::from_ref(&stream), &menu).unwrap());
+        assert!(outdated(std::slice::from_ref(&stream), &vec![20; 64 * 36]).unwrap());
+        assert!(!outdated(&[stream], &[]).unwrap());
     }
 
     #[test]

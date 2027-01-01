@@ -35,7 +35,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use clips::Kind;
 use moments::Moment;
-use recorder::{FinishedTape, Recorder, Status};
+use recorder::{Blocked, FinishedTape, Recorder, Status};
 use settings::{Encoder, Settings, Sound, Source, Theme};
 use text::{say, t};
 
@@ -85,7 +85,7 @@ struct View {
     /// Was davon gerade gilt, im Spiel also mit dessen eigenen Werten.
     active: Settings,
     taken: Vec<String>,
-    blocked: Option<String>,
+    blocked: Option<Blocked>,
     /// Bitrate in kbit/s inklusive Ton, für die Schätzung von Dateigröße und Speicherbedarf.
     kbit: u32,
     /// `None`, solange noch gesucht wird.
@@ -121,7 +121,7 @@ fn state(app: State<App>) -> View {
         next_name: clips::title(&active.clip_name, app.recorder.game().as_deref()),
         active,
         taken: app.taken.lock().unwrap().clone(),
-        blocked: app.recorder.blocked.lock().unwrap().as_ref().map(|(_, message)| message.clone()),
+        blocked: app.recorder.blocked.lock().unwrap().clone(),
         encoders: app.hardware.lock().unwrap().clone(),
         update: app.update.lock().unwrap().clone(),
         version: env!("CARGO_PKG_VERSION"),
@@ -298,6 +298,12 @@ fn toggle_buffer(handle: &AppHandle) {
     announce(handle, if paused { t("Puffer ist aus", "Buffer is off") } else { t("Puffer ist an", "Buffer is on") });
 }
 
+/// Nimmt in Windows den Haken weg, mit dem sich ein Spiel nicht aufnehmen lässt.
+#[tauri::command]
+fn untick(app: State<App>) -> Outcome<()> {
+    app.recorder.untick().map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 fn set_paused(handle: AppHandle, app: State<App>, paused: bool) {
     app.recorder.set_paused(paused);
@@ -403,25 +409,22 @@ fn length_name(seconds: u64) -> String {
     }
 }
 
-fn nothing_yet() -> String {
-    t("Es ist noch nichts aufgenommen.", "Nothing has been recorded yet.").into()
-}
-
 fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
     let handle = handle.clone();
     std::thread::spawn(move || {
         let app = handle.state::<App>();
         // Erst den Moment festhalten, dann anstellen.
         let length = Duration::from_secs(seconds);
-        let (snapshot, have) = {
-            let ring = app.recorder.ring.lock().unwrap();
-            (ring.snapshot(length), ring.buffered().min(length))
-        };
+        let mut have = length;
+        let snapshot = app.recorder.cut(|ring| {
+            have = ring.buffered().min(length);
+            ring.snapshot(length)
+        });
         let game = app.recorder.game();
         // Ohne getrennte Spuren gibt es nur den ganzen Ton.
         let sound = if app.settings().audio.separate { sound } else { Sound::All };
         let _one_at_a_time = app.saving.lock().unwrap();
-        let result = snapshot.ok_or_else(nothing_yet).and_then(|ts| {
+        let result = snapshot.and_then(|ts| {
             let settings = app.settings();
             let title = clips::title(&settings.clip_name, game.as_deref());
             clips::add(&settings.dir, game.as_deref(), Some(&title), Kind::Clip, |out| clips::write_clip(&ts, sound, out))
@@ -434,10 +437,10 @@ fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
 fn save_moment(handle: &AppHandle, moment: Moment) {
     let app = handle.state::<App>();
     let (length, ago) = moment.span(Instant::now());
-    // Pausiert oder gerade neu gestartet: Dann gibt es von dem Moment nichts.
-    let Some(ts) = app.recorder.ring.lock().unwrap().scene(length, ago, moments::AFTER) else {
-        capture::log(&format!("Auto-Clip {}: nicht mehr im Puffer", moment.title));
-        return;
+    // Pausiert, gerade neu gestartet oder ohne Bild: Dann gibt es von dem Moment nichts.
+    let ts = match app.recorder.cut(|ring| ring.scene(length, ago, moments::AFTER)) {
+        Ok(ts) => ts,
+        Err(reason) => return capture::log(&format!("Auto-Clip {}: {reason}", moment.title)),
     };
     let handle = handle.clone();
     std::thread::spawn(move || {
@@ -452,9 +455,9 @@ fn take_screenshot(handle: &AppHandle) {
     let handle = handle.clone();
     std::thread::spawn(move || {
         let app = handle.state::<App>();
-        let snapshot = app.recorder.ring.lock().unwrap().snapshot(Duration::from_secs(1));
+        let snapshot = app.recorder.cut(|ring| ring.snapshot(Duration::from_secs(1)));
         let game = app.recorder.game();
-        let result = snapshot.ok_or_else(nothing_yet).and_then(|ts| {
+        let result = snapshot.and_then(|ts| {
             let write = |out: &Path| clips::write_screenshot(&ts, out);
             let settings = app.settings();
             let title = clips::title(&settings.clip_name, game.as_deref());
@@ -993,7 +996,7 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            state, choices, set_settings, set_paused, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
+            state, choices, set_settings, set_paused, untick, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
             rename_clip, describe_clips, drag_clips, delete_clips, show_clip, copy_clip, upload_clip, still, clip_info, export,
             cancel_export, open_folder, open_log, check_update, install_update, set_editing, suggest, take_open
         ])

@@ -1,5 +1,12 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.4", changes: [
+    "Hängt das Bild eines Spiels oder bleibt es schwarz, merkt clipper das und nimmt von selbst den Bildschirm auf, solange das Spiel zu sehen ist. Auto-Clips sehen dann auch wieder das richtige Bild.",
+    "Im exklusiven Vollbild landet nicht mehr der Desktop oder ein schwarzes Bild im Clip. clipper sagt, woran es liegt, und behebt es oft mit einem Klick.",
+  ], en: [
+    "If the picture of a game freezes or stays black, clipper notices and records the display instead, as long as the game is visible. Auto clips then see the right picture again, too.",
+    "In exclusive fullscreen, clips no longer contain the desktop or a black picture. clipper tells you the cause and can often fix it with one click.",
+  ] },
   { version: "1.5.3", changes: [
     "Bleibt ein Spiel in der Aufnahme schwarz, sagt clipper das jetzt im Fenster und was hilft. Bisher gab es nur einen schwarzen Clip.",
   ], en: [

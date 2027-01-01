@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::audio::Hub;
 use crate::capture::{self, DetectError};
 use crate::moments::Report;
-use crate::ring::{PACKET, Ring, starts_picture};
+use crate::ring::{Chunk, PACKET, Ring, starts_picture};
 use crate::settings::{Encoder, Settings, Source};
 use crate::sources::{self, Grab, Target, Watcher};
 use crate::text::{say, t};
@@ -28,6 +28,8 @@ pub enum Status {
     Paused,
     NoFfmpeg,
     Failed { message: String },
+    /// Das Bild vom Spiel kommt nicht an, der Grund steht in `Recorder::blocked`.
+    Blocked,
 }
 
 /// Normale Aufnahme: schreibt mit, was ohnehin in den Puffer läuft.
@@ -49,6 +51,19 @@ pub struct FinishedTape {
     pub marks: Vec<f64>,
 }
 
+/// Hinweis zu einem Spiel, dessen Bild nicht in die Aufnahme kommt. Er bleibt, bis es klappt, denn im Spiel sieht ihn niemand.
+#[derive(Clone, Serialize)]
+pub struct Blocked {
+    #[serde(skip)]
+    game: String,
+    /// Nur beim exklusiven Vollbild: das Programm, für das schon alles nachgesehen ist.
+    #[serde(skip)]
+    pid: Option<u32>,
+    message: String,
+    /// Programme mit dem Haken, der daran schuld ist.
+    ticked: Vec<String>,
+}
+
 pub struct Recorder {
     pub settings: Arc<Mutex<Settings>>,
     pub status: Mutex<Status>,
@@ -63,8 +78,11 @@ pub struct Recorder {
     /// Letztes Bild einer Quelle, die laufend welche liefern muss. `None` bei Fenstern, die dürfen stillstehen.
     last_picture: Mutex<Option<Instant>>,
     tape: Mutex<Option<Tape>>,
-    /// Hinweis zu einem Spiel, dessen Bild Windows nicht hergibt. Er bleibt, bis es klappt, denn im Spiel sieht ihn niemand.
-    pub blocked: Mutex<Option<(String, String)>>,
+    pub blocked: Mutex<Option<Blocked>>,
+    /// Spiele, deren Fenster in der Aufnahme schwarz ist oder hängt. Sie nimmt clipper vom Bildschirm auf.
+    hidden: Mutex<Vec<String>>,
+    /// Im Puffer ist kein brauchbares Bild, der Grund steht in `blocked`.
+    blank: AtomicBool,
     on_tape_cut: Box<dyn Fn(FinishedTape) + Send + Sync>,
     /// Was für Auto-Clips infrage kommt.
     reports: Sender<Report>,
@@ -85,6 +103,8 @@ impl Recorder {
             last_picture: Mutex::new(None),
             tape: Mutex::new(None),
             blocked: Mutex::new(None),
+            hidden: Mutex::new(Vec::new()),
+            blank: AtomicBool::new(false),
             on_tape_cut: Box::new(on_tape_cut),
             reports,
         }
@@ -144,6 +164,9 @@ impl Recorder {
     }
 
     pub fn start_tape(&self, dir: &Path) -> Result<(), String> {
+        if let Some(reason) = self.blank() {
+            return Err(reason);
+        }
         if !matches!(*self.status.lock().unwrap(), Status::Recording { .. }) {
             return Err(t("Gerade wird nichts aufgenommen.", "Nothing is being recorded right now.").into());
         }
@@ -207,7 +230,7 @@ impl Recorder {
                 let s = self.settings.lock().unwrap();
                 (s.source.clone(), s.games.clone())
             };
-            let now = watcher.resolve(&source, &games);
+            let now = watcher.resolve(&source, &games, &self.hidden.lock().unwrap().clone());
             // Nur übernehmen, was zweimal hintereinander gilt: Beim Start wechseln Spiele oft kurz Fenster
             // und Größe. Und eine laufende Aufnahme soll kein Fensterwechsel zerteilen.
             let stable = before == now;
@@ -240,7 +263,7 @@ impl Recorder {
         }
         // Ist das Fenster zu, käme sonst nur noch Ton ohne Bild.
         let window = target.as_ref().map(|t| &t.grab).filter(|g| matches!(g, Grab::Window { .. }));
-        let gone = now.as_ref().is_none_or(|new| window.is_some_and(|old| *old != new.grab));
+        let gone = now.as_ref().is_none_or(|new| new.grab == Grab::Exclusive || window.is_some_and(|old| *old != new.grab));
         let restart = !taping || gone;
         if restart {
             *target = now;
@@ -248,49 +271,133 @@ impl Recorder {
         restart
     }
 
-    /// Manche Fassungen von Windows 11 geben im exklusiven Vollbild gar kein Bild her (obsproject/obs-studio#14021).
-    fn give_up(&self, target: &Target, epoch: u64) {
-        let game = target.game.clone().unwrap_or_else(|| t("Das Spiel", "The game").into());
-        let message = say!(
-            "{game} läuft im exklusiven Vollbild, und Windows gibt das Bild dort nicht her. Stell im Spiel „Randlos“ ein (Borderless).",
-            "{game} runs in exclusive fullscreen, where Windows doesn't let clipper see the picture. Set the game to borderless."
-        );
-        // Sonst käme mit der Taste noch das Menü von vorher.
-        self.ring.lock().unwrap().clear();
-        *self.blocked.lock().unwrap() = Some((game, message.clone()));
-        self.set(Status::Failed { message });
-        // Jeder Versuch kostet das Spiel FPS. Ein neuer Anzeigemodus beendet das Warten sofort.
-        self.wait(epoch, Duration::from_secs(60));
+    fn block(&self, game: &str, message: String, pid: Option<u32>, ticked: Vec<String>) {
+        capture::log(&message);
+        *self.blocked.lock().unwrap() = Some(Blocked { game: game.into(), pid, message, ticked });
     }
 
-    /// Schaut, bis das erste Mal etwas zu sehen ist. Auf manchen PCs bleibt das Bild im exklusiven Vollbild schwarz,
-    /// ohne dass Windows einen Fehler meldet.
-    fn watch_black(&self, game: &str, stopped: &Receiver<()>) {
+    /// Nimmt ein Spiel im exklusiven Vollbild nicht auf und sagt, was hilft.
+    fn refuse(&self, target: &Target, epoch: u64) {
+        let game = target.game.as_deref().unwrap_or(t("Das Spiel", "The game"));
+        // Nach dem Wechsel zum Desktop und zurück steht schon alles da, vielleicht ist der Haken auch schon weg.
+        let known = self.blocked.lock().unwrap().as_ref().is_some_and(|b| b.pid.is_some() && b.pid == target.pid);
+        if !known {
+            let ticked = target.pid.map(sources::unoptimized).unwrap_or_default();
+            let message = if ticked.is_empty() {
+                say!(
+                    "{game} läuft im exklusiven Vollbild, dort sieht clipper das Bild nicht. Stell im Spiel „Randlos“ ein (Borderless).",
+                    "{game} runs in exclusive fullscreen, where clipper can't see the picture. Set the game to borderless."
+                )
+            } else {
+                say!(
+                    "{game} läuft im exklusiven Vollbild, dort sieht clipper das Bild nicht. Schuld ist in Windows der Haken „Vollbildoptimierungen deaktivieren“.",
+                    "{game} runs in exclusive fullscreen, where clipper can't see the picture. The cause is a tick in Windows: “Disable fullscreen optimizations”."
+                )
+            };
+            self.block(game, message, target.pid, ticked);
+        }
+        self.blank.store(true, Ordering::Relaxed);
+        self.ring.lock().unwrap().clear();
+        self.set(Status::Blocked);
+        self.wait(epoch, Duration::MAX);
+        if !known && self.settings.lock().unwrap().overlay {
+            // Erst jetzt ist wieder etwas anderes als das Spiel zu sehen.
+            crate::overlay::show(&say!("{game} wurde nicht aufgenommen. In clipper steht, was hilft.", "{game} wasn't recorded. Open clipper to see what helps."), None);
+        }
+    }
+
+    /// Nimmt den Haken weg, der an `blocked` schuld ist.
+    pub fn untick(&self) -> std::io::Result<()> {
+        if let Some(blocked) = self.blocked.lock().unwrap().as_mut() {
+            sources::optimize(&blocked.ticked)?;
+            capture::log(&format!("Haken weg bei {:?}", blocked.ticked));
+            blocked.ticked.clear();
+            let game = &blocked.game;
+            blocked.message = say!("Der Haken ist weg. Starte {game} neu, dann nimmt clipper es auf.", "The tick is gone. Restart {game} and clipper will record it.");
+        }
+        Ok(())
+    }
+
+    fn blank(&self) -> Option<String> {
+        let blocked = self.blocked.lock().unwrap();
+        blocked.as_ref().filter(|_| self.blank.load(Ordering::Relaxed)).map(|blocked| blocked.message.clone())
+    }
+
+    /// Holt mit `take` etwas aus dem Puffer. Ohne brauchbares Bild gibt es statt eines schwarzen Clips den Grund dafür.
+    pub fn cut(&self, take: impl FnOnce(&Ring) -> Option<Vec<Chunk>>) -> Result<Vec<Chunk>, String> {
+        if let Some(reason) = self.blank() {
+            return Err(reason);
+        }
+        take(&self.ring.lock().unwrap()).ok_or_else(|| t("Es ist noch nichts aufgenommen.", "Nothing has been recorded yet.").into())
+    }
+
+    /// Nimmt das Spiel vom Bildschirm auf, wenn dort etwas anderes zu sehen ist als in der Aufnahme seines Fensters.
+    fn take_screen(&self, target: &Target, game: &str) -> bool {
+        let Some(screen) = sources::screen_behind(target) else { return false };
+        let Some(recorded) = self.ring.lock().unwrap().snapshot(Duration::from_secs(1)) else { return false };
+        let Some(seen) = capture::glance(&screen) else { return false };
+        // Bis eben war das Spiel vorne. Ein anderes Fenster wäre natürlich ein anderes Bild.
+        let outdated = sources::in_front(target) && crate::sight::outdated(&recorded, &seen).unwrap_or(false);
+        if outdated {
+            capture::log(&format!("{game}: Das Fenster zeigt nicht, was auf dem Bildschirm ist. Ab jetzt vom Bildschirm"));
+            self.hidden.lock().unwrap().push(game.into());
+            self.ring.lock().unwrap().clear();
+        }
+        outdated
+    }
+
+    /// Achtet darauf, dass vom Spiel wirklich etwas ankommt. Windows meldet keinen Fehler, wenn das Bild schwarz ist oder hängt.
+    fn watch_picture(&self, target: &Target, game: &str, steady: bool, stopped: &Receiver<()>) {
         let mut last = Instant::now();
-        let mut black = 0;
+        let (mut seen, mut black, mut still, mut moving) = (false, 0, 0, 0);
         while stopped.recv_timeout(Duration::from_secs(3)) == Err(RecvTimeoutError::Timeout) {
+            if !sources::in_front(target) {
+                continue;
+            }
             let (header, new) = {
                 let ring = self.ring.lock().unwrap();
-                (ring.header(), ring.after(last))
+                (ring.header(), if seen { Vec::new() } else { ring.after(last) })
             };
-            let Some((newest, chunk)) = new.last() else { continue };
-            last = *newest;
-            match crate::sight::black(&header, chunk) {
-                Ok(true) => black += 1,
-                Ok(false) => {
-                    self.blocked.lock().unwrap().take_if(|(blocked, _)| blocked == game);
+            if let Some((newest, chunk)) = new.last() {
+                last = *newest;
+                match crate::sight::black(&header, chunk) {
+                    Ok(true) => black += 1,
+                    Ok(false) => {
+                        seen = true;
+                        self.blank.store(false, Ordering::Relaxed);
+                    }
+                    Err(e) => return capture::log(&format!("Bild nicht geprüft: {e}")),
+                }
+                if !seen && black % 3 == 2 && self.take_screen(target, game) {
                     return;
                 }
-                Err(e) => return capture::log(&format!("Bild nicht geprüft: {e}")),
+                // Ladebildschirme sind auch schwarz, aber selten so lang. Aufgenommen wird weiter, falls doch noch etwas kommt.
+                if !seen && black == 5 {
+                    let message = say!(
+                        "{game} bleibt in der Aufnahme schwarz. Stell im Spiel „Randlos“ ein (Borderless).",
+                        "{game} stays black in the recording. Set the game to borderless."
+                    );
+                    self.block(game, message, None, Vec::new());
+                    self.blank.store(true, Ordering::Relaxed);
+                }
             }
-            // Ladebildschirme sind auch schwarz, aber selten so lang. Aufgenommen wird weiter, falls doch noch etwas kommt.
-            if black == 5 {
-                capture::log(&format!("{game}: Das Bild bleibt schwarz"));
+            // Kommen Bilder im festen Takt, zählt `rate` auch die gleichen.
+            let fresh = steady || self.rate.load(Ordering::Relaxed) > 1;
+            (still, moving) = if fresh { (0, moving + u32::from(seen)) } else { (still + 1, 0) };
+            if moving == 4 {
+                self.blocked.lock().unwrap().take_if(|blocked| blocked.game == game);
+            }
+            // Immer seltener, denn meistens ist es nur ein Menü.
+            if still >= 4 && u32::is_power_of_two(still) && self.take_screen(target, game) {
+                return;
+            }
+            // Auch das kann noch ein Menü sein, deshalb nur ein Hinweis.
+            if still == 20 {
                 let message = say!(
-                    "{game} bleibt in der Aufnahme schwarz. Stell im Spiel „Randlos“ ein (Borderless), dann ist das Bild da.",
-                    "{game} stays black in the recording. Set the game to borderless to get the picture."
+                    "Das Bild von {game} stand in der Aufnahme still. Stell im Spiel „Randlos“ ein (Borderless), falls Clips hängen.",
+                    "The picture of {game} stood still in the recording. Set the game to borderless if clips are frozen."
                 );
-                *self.blocked.lock().unwrap() = Some((game.into(), message));
+                self.block(game, message, None, Vec::new());
             }
         }
     }
@@ -299,8 +406,6 @@ impl Recorder {
     pub fn run(&self) {
         let mut known = Vec::new();
         let mut wish = None;
-        // Fehlversuche in Folge mit demselben Ziel. Beim Start schalten Spiele den Bildmodus oft mehrmals um.
-        let mut misses = 0;
         loop {
             if self.paused() {
                 self.ring.lock().unwrap().clear();
@@ -316,6 +421,11 @@ impl Recorder {
                 self.wait(epoch, Duration::from_secs(1));
                 continue;
             };
+            if target.grab == Grab::Exclusive {
+                self.refuse(&target, epoch);
+                continue;
+            }
+            self.blank.store(false, Ordering::Relaxed);
             self.set(Status::Starting);
             // Was mit dem vorigen Encoder ging, soll den neu gewählten nicht verdecken.
             if wish.replace(settings.encoder) != Some(settings.encoder) {
@@ -323,11 +433,12 @@ impl Recorder {
             }
             match capture::detect(&settings, &target, &mut known, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
                 Ok(video) => {
-                    let began = Instant::now();
+                    capture::log(&format!("Nimmt auf: {:?} {:?}", target.grab, target.rect));
                     let result = std::thread::scope(|scope| {
                         let (_running, stopped) = channel();
                         if let Some(game) = &target.game {
-                            scope.spawn(move || self.watch_black(game, &stopped));
+                            let (target, steady) = (&target, video.steady);
+                            scope.spawn(move || self.watch_picture(target, game, steady, &stopped));
                         }
                         self.record(&video, &settings, &target, epoch)
                     });
@@ -339,15 +450,8 @@ impl Recorder {
                     }
                     if self.epoch.load(Ordering::Relaxed) == epoch {
                         capture::log(&format!("Aufnahme unterbrochen: {result:?}"));
-                        misses = if began.elapsed() < Duration::from_secs(10) { misses + 1 } else { 1 };
-                        if target.grab == Grab::Exclusive && misses > 2 {
-                            self.give_up(&target, epoch);
-                            continue;
-                        }
                         self.set(Status::Failed { message: t("Die Aufnahme wurde unterbrochen und startet neu.", "The recording was interrupted and is restarting.").into() });
                         self.wait(epoch, Duration::from_secs(2));
-                    } else {
-                        misses = 0;
                     }
                 }
                 Err(DetectError::NoFfmpeg) => {
@@ -355,13 +459,8 @@ impl Recorder {
                     self.wait(epoch, Duration::from_secs(5));
                 }
                 // Während der Suche hat sich etwas geändert, also mit dem neuen Stand von vorn.
-                Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => misses = 0,
+                Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => {}
                 Err(DetectError::NothingWorks) => {
-                    misses += 1;
-                    if target.grab == Grab::Exclusive && misses > 2 {
-                        self.give_up(&target, epoch);
-                        continue;
-                    }
                     self.set(Status::Failed { message: t("Der Bildschirm lässt sich gerade nicht aufnehmen.", "The screen can't be recorded right now.").into() });
                     self.wait(epoch, Duration::from_secs(5));
                 }

@@ -326,29 +326,60 @@ try {
   await until("Schalter aus", 10, async () => !(await state()).settings.close_in_game);
 
   // ---------- Exklusives Vollbild ----------
-  // Fenster und Bildschirm zeigen dann nur ein altes Bild. Den Weg daran vorbei gibt es hier ohne Grafikkarte nicht,
-  // also muss clipper Bescheid sagen und darf nicht das alte Bild speichern.
+  // Fenster und Bildschirm zeigen dann nur ein altes Bild, Schwarz oder den Desktop dahinter. Statt das zu speichern,
+  // muss clipper den Grund nennen und beheben.
   const full = path.join(steam, "steamapps", "common", "Vollbild", "vollbild.exe");
   fs.mkdirSync(path.dirname(full), { recursive: true });
-  execFileSync("gcc", ["tests/vollbild.c", "-o", full, "-ld3d11"]);
+  execFileSync("gcc", ["tests/vollbild.c", "-o", full, "-ld3d11", "-ldxguid", "-luuid"]);
   const layers = "HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
-  ps(`[void](New-Item '${layers}' -Force); Set-ItemProperty '${layers}' '${full}' '~ DISABLEDXMAXIMIZEDWINDOWEDMODE'`);
-  game = spawn(full, ["Vollbild Fenster"], { stdio: "ignore" });
-  await sleep(2000);
-  front("Vollbild");
-  const hint = await until("Hinweis zum Vollbild", 40, async () => (await state()).blocked).catch(() => null);
-  check("Exklusives Vollbild: Hinweis statt altem Bild", hint?.startsWith("Vollbild läuft") && (await state()).buffered === 0, await state());
+  ps(`[void](New-Item '${layers}' -Force); Set-ItemProperty '${layers}' '${full}' '~ DISABLEDXMAXIMIZEDWINDOWEDMODE HIGHDPIAWARE'`);
+  const launchFull = async (...args) => {
+    game = spawn(full, [...args, "Vollbild Fenster"], { stdio: "ignore" });
+    await sleep(2000);
+    front("Vollbild");
+  };
+  const blocked = async () => (await state()).blocked?.message ?? "";
+  const nothingSaved = async () => { const before = files().length; press("F8"); await sleep(5000); return files().length === before; };
+  /** Mittlere Farbe der letzten Bilder. Das Spiel ist rot, ein anderes Fenster oder Schwarz nicht. */
+  const red = (file) => {
+    const [r, g, b] = spawnSync("ffmpeg", ["-v", "error", "-sseof", "-0.5", "-i", file, "-vf", "scale=1:1:flags=area", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout;
+    return r > 90 && g < 40 && b < 40 ? true : [r, g, b];
+  };
+  await launchFull();
+  await until("Hinweis zum Vollbild", 40, async () => (await blocked()).startsWith("Vollbild läuft im exklusiven"));
+  check("Exklusives Vollbild: Grund statt altem Bild", (await state()).status.state === "blocked" && (await state()).buffered === 0 && (await state()).blocked.ticked.length === 1, await state());
+  check("F8 speichert dort keinen falschen Clip", await nothingSaved());
   game.kill();
   await until("Desktop wird wieder aufgenommen", 40, async () => { const s = await state(); return s.game === null && s.status.state === "recording"; });
-  check("Hinweis bleibt nach dem Spiel stehen", (await main.textContent("#notice")) === hint, await main.textContent("#notice"));
-  // Auf manchen PCs liefert Windows im Vollbild nur Schwarz und meldet keinen Fehler.
-  await play("Vollbild", ["-f", "lavfi", "-i", "color=black:s=800x450:r=30"]);
-  const dark = await until("Hinweis zum schwarzen Bild", 45, async () => (await state()).blocked?.startsWith("Vollbild bleibt")).catch(() => false);
-  check("Schwarzes Bild: Hinweis, und aufgenommen wird weiter", dark && (await state()).status.state === "recording", await state());
+  await main.click('#notice button:text-is("Haken entfernen")');
+  await until("Haken ist weg", 10, async () => (await blocked()).startsWith("Der Haken ist weg"));
+  const layer = ps(`(Get-ItemProperty '${layers}').'${full}'`);
+  check("Ein Klick nimmt nur diesen Haken weg", layer === "~ HIGHDPIAWARE", layer);
+  await launchFull();
+  await until("Vollbild ohne Haken", 60, async () => { const s = await state(); return s.game === "Vollbild" && s.status.state === "recording" && s.buffered >= 4; });
+  file = await created(".mp4", () => press("F8"));
+  check("Danach ist das Vollbild im Clip", red(file) === true, red(file));
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
-  await play("Vollbild");
-  check("Im Fenster verschwindet er", await until("Hinweis weg", 25, async () => !(await state()).blocked).catch(() => false), (await state()).blocked);
+
+  // ---------- Schwarzes Bild ----------
+  // Ohne Grafikkarte bleibt ein Spielfenster hier schwarz. Der Bildschirm dagegen zeigt es.
+  await launchFull("randlos");
+  await until("Spiel vom Bildschirm", 60, async () => /Vollbild: Das Fenster zeigt nicht/.test(fs.readFileSync(log, "utf8")) && (await state()).status.state === "recording" && (await state()).buffered >= 4).catch(() => {});
+  file = await created(".mp4", () => press("F8"));
+  check("Schwarzes Fenster: clipper nimmt von selbst den Bildschirm", red(file) === true, red(file));
+  ps("[void](New-Object -ComObject WScript.Shell).AppActivate('clipper')");
+  check("Liegt etwas davor, nimmt clipper es nicht auf", await until("Pause", 15, async () => (await state()).status.state === "waiting").catch(() => false), (await state()).status);
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+  await play("Dunkel", ["-f", "lavfi", "-i", "color=black:s=800x450:r=30"]);
+  const dark = await until("Hinweis zum schwarzen Bild", 45, async () => (await blocked()).startsWith("Dunkel bleibt")).catch(() => false);
+  check("Überall schwarz: Hinweis, und es wird weiter geschaut", dark && (await state()).status.state === "recording", await state());
+  check("F8 speichert keinen schwarzen Clip", await nothingSaved());
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+  await play("Dunkel");
+  check("Im Fenster verschwindet er", await until("Hinweis weg", 40, async () => !(await state()).blocked).catch(() => false), (await state()).blocked);
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
 

@@ -75,6 +75,10 @@ fn succeeds(mut command: Command, args: &str, cancelled: &dyn Fn() -> bool) -> R
         log(&format!("ffmpeg startet nicht: {e}"));
         DetectError::NoFfmpeg
     })?;
+    Ok(ends_well(&mut child, args, cancelled))
+}
+
+fn ends_well(child: &mut Child, args: &str, cancelled: &dyn Fn() -> bool) -> bool {
     let start = Instant::now();
     let ok = loop {
         match child.try_wait() {
@@ -90,7 +94,25 @@ fn succeeds(mut command: Command, args: &str, cancelled: &dyn Fn() -> bool) -> R
         }
     };
     log(&format!("{} {args}", if ok { "geht:      " } else { "geht nicht:" }));
-    Ok(ok)
+    ok
+}
+
+/// Kleines graues Bild, das für einen Vergleich reicht. `area` mittelt, so bleibt vom Mauszeiger fast nichts.
+pub const THUMB: &str = "scale=64:36:flags=area -f rawvideo -pix_fmt gray pipe:1";
+
+/// Was `target` in diesem Augenblick zeigt, als `THUMB`.
+pub fn glance(target: &Target) -> Option<Vec<u8>> {
+    inputs(target, (target.rect.w, target.rect.h), 30).into_iter().find_map(|input| {
+        let args = format!("{} -frames:v 1 -vf {}{THUMB}", input.args, input.download());
+        let mut command = ffmpeg(&args);
+        background(&mut command);
+        let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
+        // Das Bild passt in die Pipe, ffmpeg wartet also nie darauf, dass es jemand liest.
+        let ok = ends_well(&mut child, &args, &|| false);
+        let mut picture = Vec::new();
+        child.stdout.take()?.read_to_end(&mut picture).ok()?;
+        ok.then_some(picture)
+    })
 }
 
 pub enum DetectError {
@@ -127,6 +149,13 @@ pub fn output_size(rect: Rect, resolution: u32) -> (u32, u32) {
     ((w & !1).max(2), (h & !1).max(2))
 }
 
+impl Input {
+    /// Filter, der das Bild von der Grafikkarte holt.
+    fn download(&self) -> &'static str {
+        if self.gpu { "hwdownload,format=bgra," } else { "" }
+    }
+}
+
 fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
     let Rect { x, y, w, h } = target.rect;
     let scale = size != (w, h);
@@ -147,16 +176,14 @@ fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
         scale: false,
         steady: false,
     };
-    // Im eigenen Takt schläft ddagrab, unter Windows bis zu 16 ms zu lang, und Bilder kommen doppelt.
-    // So schnell und ohne `dup_frames` wartet es dagegen auf jedes neue Bild von Windows.
-    let dda = Input { label: "dda", args: format!("-r {fps} -f lavfi -i ddagrab=framerate=500:dup_frames=0"), gpu: true, scale, steady: false };
     match target.grab {
-        // Ein Spiel im exklusiven Vollbild malt an Windows vorbei. Alle anderen Wege liefern dann nur ein altes Bild,
-        // bei KovaaK's zum Beispiel das Menü statt des Szenarios.
-        Grab::Exclusive => vec![dda],
         Grab::Screen { handle, primary } => {
             let mut list = vec![gfx(format!("hmonitor={handle}"))];
             if primary {
+                // Im eigenen Takt schläft ddagrab, unter Windows bis zu 16 ms zu lang, und Bilder kommen doppelt.
+                // So schnell und ohne `dup_frames` wartet es dagegen auf jedes neue Bild von Windows.
+                let args = format!("-r {fps} -f lavfi -i ddagrab=framerate=500:dup_frames=0");
+                let dda = Input { label: "dda", args, gpu: true, scale, steady: false };
                 // gfxcapture verkleinert gleich selbst, malt unter Windows 10 aber einen gelben Rahmen.
                 list.insert(usize::from(scale || crate::sources::BORDERLESS_WINDOW_CAPTURE()), dda);
             }
@@ -172,6 +199,7 @@ fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
                 Input { label: "gdi", args, gpu: false, scale: true, steady: true },
             ]
         }
+        Grab::Exclusive => Vec::new(),
     }
 }
 
@@ -218,7 +246,7 @@ fn variants(input: &Input, chosen: Encoder, (w, h): (u32, u32)) -> Vec<Video> {
         }
     }
     // Umweg über den Arbeitsspeicher.
-    let download = if input.gpu { "hwdownload,format=bgra," } else { "" };
+    let download = input.download();
     let scale = if input.scale { format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:-1:-1,") } else { String::new() };
     for encoder in encoders {
         let format = if encoder == Encoder::Cpu { "yuv420p" } else { "nv12" };
