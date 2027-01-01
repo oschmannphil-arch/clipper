@@ -282,8 +282,9 @@ try {
     const rgb = raw("fps=5,scale=9:9:flags=area,crop=1:1:4:4", "rgb24");
     const name = (r, g, b) => Math.max(r, g, b) < 25 ? "s" : g > 80 && g > 2 * r && g > 2 * b ? "g" : r > 2 * b ? "r" : b > 2 * r ? "b" : "?";
     const colors = Array.from({ length: rgb.length / 3 }, (_, i) => name(...rgb.subarray(3 * i, 3 * i + 3))).join("");
-    const gray = [...raw("fps=10,scale=1:1:flags=area", "gray")].slice(-40);
-    return { colors, fresh: gray.filter((v, i) => i && Math.abs(v - gray[i - 1]) > 2).length };
+    const gray = raw("fps=10,scale=16:1:flags=area", "gray").subarray(-40 * 16);
+    const changed = (i) => gray.subarray(i, i + 16).some((v, x) => Math.abs(v - gray[i - 16 + x]) > 6);
+    return { colors, fresh: Array.from({ length: gray.length / 16 - 1 }, (_, i) => changed(16 * (i + 1))).filter(Boolean).length };
   };
   const ways = () => [...fs.readFileSync(log, "utf8").matchAll(/Nimmt auf: (\w+)/g)].map((m) => m[1]);
   const trouble = [];
@@ -345,12 +346,15 @@ try {
   // Das Spiel lädt und antwortet Windows nicht. Ab Windows 11 24H2 steht dann die Aufnahme seines Fensters.
   at = await stage("Haengt", "zwoelf", "haengt", 40, 130);
   await at(42);
+  // Ein Klick wie von einem ungeduldigen Spieler, darauf legt Windows „Keine Rückmeldung“ darüber.
+  for (const second of [43, 46]) { await at(second); pressAnd("[void][Win.K]::SetCursorPos(500, 400); [Win.K]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [Win.K]::mouse_event(4,0,0,0,[UIntPtr]::Zero)"); }
   await keepSaving("Spiel antwortet nicht", 50, () => ways().at(-1) === "Screen");
   check("Antwortet das Spiel nicht, nimmt clipper den Bildschirm", ways().at(-1) === "Screen", ways());
   await buffered(5);
   seen = view(await created(".mp4", () => press("F8")));
   check("Auch dann ist das Spiel im Clip", good(seen, "r"), seen);
   check("Kein Clip mit falschem oder stehendem Bild", trouble.length === 0, trouble);
+  console.log(fs.readFileSync(log, "utf8").split("\n").filter((line) => /Nimmt auf|ab jetzt|Das Bild|Nichts gesp|Ghost|keine Bilder|unterbrochen|Spiel: /.test(line)).join("\n"));
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
   await quit();

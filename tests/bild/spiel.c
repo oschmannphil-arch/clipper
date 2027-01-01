@@ -1,4 +1,5 @@
-// Testspiel: erst "Menü" (blau), ab Sekunde AB (Umgebungsvariable, sonst 5) "Spiel" (rot), jedes Bild in anderer Helligkeit. Endet in Sekunde BIS.
+// Testspiel: erst "Menü" (blau), ab Sekunde AB (Umgebungsvariable, sonst 5) "Spiel" (rot). Ein heller Streifen springt, damit sich
+// wie in einem richtigen Spiel immer viel vom Bild ändert. Endet in Sekunde BIS.
 // Bauen: gcc -O1 -o spiel.exe spiel.c -ld3d11 -ld3d12 -ldxgi -lgdi32
 //   spiel <flip|blt|zwoelf> <randlos|voll|fenster> <ereignis> <titel>     spiel fremd <voll|teil> <aktiv|passiv> <sekunden>
 // Ereignisse in Sekunde AB: nichts, neufenster-weg, neufenster-da, neufenster-oben (ohne Fokus), neufenster-zu, aufloesung, haengt, neukette, minimiert
@@ -6,7 +7,7 @@
 #define WIDL_C_INLINE_WRAPPERS
 #include <initguid.h>
 #include <windows.h>
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <stdio.h>
@@ -55,12 +56,16 @@ static void present(void) { // Fehler melden, sonst sieht ein hängendes Testspi
     static HRESULT last; HRESULT r = IDXGISwapChain3_Present(sc, 1, 0);
     if (r != last) { printf("Present=%08lx nach %lu ms\n", r, GetTickCount() - start); last = r; }
 }
-static void paint(float red, float green, float blue) {
-    float color[4] = { red, green, blue, 1 };
+static void paint(int spiel, DWORD n) {
+    float dim = 0.2f + 0.3f * (n * 53 % 89) / 89, color[4] = { spiel ? dim : 0, 0, spiel ? 0 : dim, 1 }, bright[4] = { spiel, 0, !spiel, 1 };
+    DXGI_SWAP_CHAIN_DESC d; IDXGISwapChain3_GetDesc(sc, &d); int w = d.BufferDesc.Width, x0 = n * 37 % 97 * w / 2 / 97;
+    D3D11_RECT bar = { x0, 0, x0 + w / 2, d.BufferDesc.Height };
     if (!d12) {
         ID3D11Texture2D *b; ID3D11RenderTargetView *v;
         OK(IDXGISwapChain3_GetBuffer(sc, 0, &IID_ID3D11Texture2D, (void **)&b)); OK(ID3D11Device_CreateRenderTargetView(d11, (ID3D11Resource *)b, NULL, &v));
-        ID3D11DeviceContext_ClearRenderTargetView(c11, v, color); ID3D11RenderTargetView_Release(v); ID3D11Texture2D_Release(b);
+        ID3D11DeviceContext_ClearRenderTargetView(c11, v, color);
+        ID3D11DeviceContext1 *c1; OK(ID3D11DeviceContext_QueryInterface(c11, &IID_ID3D11DeviceContext1, (void **)&c1));
+        ID3D11DeviceContext1_ClearView(c1, (ID3D11View *)v, bright, &bar, 1); ID3D11DeviceContext1_Release(c1); ID3D11RenderTargetView_Release(v); ID3D11Texture2D_Release(b);
         present(); return;
     }
     ID3D12Resource *b; OK(IDXGISwapChain3_GetBuffer(sc, IDXGISwapChain3_GetCurrentBackBufferIndex(sc), &IID_ID3D12Resource, (void **)&b));
@@ -68,6 +73,7 @@ static void paint(float red, float green, float blue) {
     ID3D12Device_CreateRenderTargetView(d12, b, NULL, rtv); ID3D12CommandAllocator_Reset(alloc); ID3D12GraphicsCommandList_Reset(list, alloc, NULL);
     D3D12_RESOURCE_BARRIER x = { .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, .Transition = { b, 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET } };
     ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &x); ID3D12GraphicsCommandList_ClearRenderTargetView(list, rtv, color, 0, NULL);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(list, rtv, bright, 1, &bar);
     x.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; x.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
     ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &x); ID3D12GraphicsCommandList_Close(list);
     ID3D12CommandList *l[] = { (ID3D12CommandList *)list }; ID3D12CommandQueue_ExecuteCommandLists(queue, 1, l); present();
@@ -78,7 +84,7 @@ static DWORD WINAPI draw(void *unused) {
     int full = 0; BOOL state = 0; DWORD n = 0, last = 99; HWND mine = win;
     for (;; n++) {
         DWORD t = GetTickCount() - start; if (t > bis) break;
-        int spiel = t > ab; float x = 0.45f + 0.5f * (n % 16) / 15;
+        int spiel = t > ab;
         if (InterlockedExchange(&neu, 0)) { // neues Fenster, neue Größe oder einfach eine neue Kette
             if (mine != win || is(was, "neukette")) { IDXGISwapChain3_Release(sc); IDXGISwapChain_Release(sc0); if (c11) { ID3D11DeviceContext_ClearState(c11); ID3D11DeviceContext_Flush(c11); } mine = win; chain(win); }
             else OK(IDXGISwapChain3_ResizeBuffers(sc, 0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH));
@@ -92,7 +98,7 @@ static DWORD WINAPI draw(void *unused) {
             state = on; printf("voll=%d nach %lu ms\n", on, GetTickCount() - start);
             OK(IDXGISwapChain3_ResizeBuffers(sc, 0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH));
         }
-        paint(spiel ? x : 0, 0, spiel ? 0 : x);
+        paint(spiel, n);
         if (t / 1000 != last) { last = t / 1000; printf("s=%lu bilder=%lu voll=%d\n", last, n, on); }
     }
     IDXGISwapChain3_SetFullscreenState(sc, FALSE, 0); ExitProcess(0);

@@ -386,11 +386,11 @@ impl Recorder {
         }
     }
 
-    /// Bewegt sich auf dem Bildschirm gerade etwas, in der Aufnahme aber nicht? Die Antwort dauert bis zu drei Sekunden.
+    /// Bewegt sich auf dem Bildschirm gerade etwas, in der Aufnahme aber nicht? Die Antwort dauert nur länger, wenn es danach aussieht.
     pub fn stuck(&self) -> bool {
         let Some(target) = self.target.lock().unwrap().clone() else { return false };
         let mut check = sight::Check::default();
-        for pause in [0, 1500, 1500] {
+        for pause in [0, 1500, 1500, 1500, 1500] {
             // Länger als von einem Keyframe zum nächsten, sonst ist das neueste Bild noch dasselbe.
             std::thread::sleep(Duration::from_millis(pause));
             if self.live().is_err() || !sources::in_front(&target) {
