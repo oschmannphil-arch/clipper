@@ -769,6 +769,22 @@ mod tests {
     }
 
     #[test]
+    fn notices_it_within_a_few_looks_if_much_moves() {
+        // Wie das Testspiel in `tests/bild/spiel.c`: Ein heller Balken springt, und der Hintergrund wechselt die Helligkeit.
+        let frame = |n: usize, color: f32| (0..64 * 36).map(|i| {
+            let left = n * 37 % 97 * 32 / 97;
+            let light = if (left..left + 32).contains(&(i % 64)) { 1.0 } else { 0.2 + 0.3 * (n * 53 % 89) as f32 / 89.0 };
+            (255.0 * color * light) as u8
+        }).collect::<Vec<u8>>();
+        for start in 0..200 {
+            let mut check = Check::default();
+            let menu = frame(start, 0.114);
+            let looks = (1..).find(|i| check.look(menu.clone(), || Some(frame(start + 1 + i * 36, 0.299))) == Look::Wrong);
+            assert!(looks <= Some(5), "{start}: {looks:?} Blicke");
+        }
+    }
+
+    #[test]
     fn a_menu_is_no_frozen_recording() {
         // In HDR ist auf dem Bildschirm alles heller, und in der Ecke läuft noch ein Video von Discord.
         let hdr = |i: u64| scene(7).iter().enumerate().map(|(at, v)| if at % 64 < 16 && at < 64 * 9 { scene(i)[at] } else { 90 + v / 2 }).collect::<Vec<u8>>();
