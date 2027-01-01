@@ -1,5 +1,5 @@
-// Nachgestelltes Spiel: erst Fenster ohne Rahmen (blau, "Menü"), ab Sekunde 5 exklusives Vollbild (rot, "Szenario").
-// Ab Sekunde 19 wackelt die Maus. Jedes Bild hat eine andere Helligkeit.
+// Nachgestelltes Spiel: erst Fenster ohne Rahmen (blau, "Menü"), ab Sekunde 4 exklusives Vollbild (rot, "Szenario").
+// Ab Sekunde 11 wackelt die Maus. Jedes Bild hat eine andere Helligkeit.
 #define COBJMACROS
 #include <windows.h>
 #include <d3d11.h>
@@ -27,8 +27,8 @@ int main(int argc, char **argv) {
     for (;;) {
         MSG m; while (PeekMessage(&m, 0, 0, 0, PM_REMOVE)) DispatchMessage(&m);
         DWORD t = GetTickCount() - start;
-        if (t > 27000) break;
-        if (t > 5000 && !full) {
+        if (t > 17000) break;
+        if (t > 4000 && !full) {
             full = 1;
             r = IDXGISwapChain_SetFullscreenState(sc, TRUE, 0);
             printf("SetFullscreenState=%08lx\n", r);
@@ -46,7 +46,7 @@ int main(int argc, char **argv) {
         ID3D11DeviceContext_ClearRenderTargetView(ctx, rt, color);
         r = IDXGISwapChain_Present(sc, 0, 0);
         n++;
-        if (t > 19000) SetCursorPos(w / 2 + n % 50, h / 2);
+        if (t > 11000) SetCursorPos(w / 2 + n % 50, h / 2);
         if (t / 1000 != last && (t / 1000 < 8 || t / 1000 % 5 == 0)) {
             last = t / 1000;
             BOOL on = 0; IDXGISwapChain_GetFullscreenState(sc, &on, 0);

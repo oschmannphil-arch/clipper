@@ -7,6 +7,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: choco install ffmpeg --version 8.1 --no-progress -y
+      - run: pip install -q windows-capture==2.0.1
       - run: gcc -O1 -o vollbild.exe versuch/vollbild.c -ld3d11 -ldxgi -lshell32 -lgdi32 -ldxguid -luuid
       - run: ./versuch/lauf.ps1
