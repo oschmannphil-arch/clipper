@@ -30,18 +30,6 @@ ps("Get-Process testspiel, ffplay -ErrorAction Ignore | ForEach-Object { $_.Prio
 spawn(path.join(env.LOCALAPPDATA, "clipper", "clipper.exe"), ["--tray"], { stdio: "ignore" });
 await sleep(12000);
 console.log("AUFNAHME " + ps("(Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\").CommandLine").slice(60, 330));
-for (const priority of env.ROUND % 2 ? ["AboveNormal", "Normal"] : ["Normal", "AboveNormal"]) {
-  ps(`Get-Process ffmpeg | ForEach-Object { $_.PriorityClass = '${priority}' }`);
-  const load = spawn("pwsh", ["-NoProfile", "-File", "last.ps1", "4", "33"]);
-  let out = ""; load.stdout.on("data", (d) => out += d);
-  while (!out.includes("los")) await sleep(50);
-  const before = all();
-  await sleep(31500);
-  ps(`Add-Type -Namespace Win -Name K -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'; [Win.K]::keybd_event(0x77,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [Win.K]::keybd_event(0x77,0,2,[UIntPtr]::Zero)`);
-  await new Promise((r) => load.exitCode === null ? load.on("exit", r) : r());
-  await sleep(3000);
-  const clip = all().find((f) => !before.includes(f));
-  console.log(`ERGEBNIS ${env.SOURCE} ${priority.padEnd(11)} | Spiel: ${out.split("los")[1].trim()} | Clip: ${clip ? JSON.stringify(stills(path.join(clips, clip))) : "fehlt"}`);
-}
+console.log(spawnSync("pwsh", ["-NoProfile", "-File", "last.ps1", "5"], { encoding: "utf8" }).stdout);
 ps("Get-Process clipper, ffmpeg, ffplay, testspiel -ErrorAction Ignore | Stop-Process -Force");
 process.exit(0);

@@ -1,4 +1,4 @@
-param([int]$threads, [int]$seconds)
+param([int]$rounds)
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Linq; using System.Threading;
 public static class Game {
@@ -18,5 +18,10 @@ public static class Game {
 }
 '@
 $perMs = [Game]::Calibrate()
-"los"
-[Game]::Run($threads, $perMs, $seconds)
+# ABBA: So trifft ein langsamer werdender Rechner beide gleich.
+$order = @('AboveNormal', 'Normal', 'Normal', 'AboveNormal') * $rounds
+foreach ($priority in $order) {
+  Get-Process ffmpeg | ForEach-Object { $_.PriorityClass = $priority }
+  Start-Sleep -Milliseconds 300
+  "RUNDE $priority " + [Game]::Run(4, $perMs, 4)
+}
