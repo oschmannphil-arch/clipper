@@ -576,6 +576,11 @@ try {
   await sleep(700);
   await main.click("#add-zoom");
   await pull(40, 70);
+  const cut = (share) => main.locator("#trim-end").evaluate((e, share) => { e.value = Number(e.max) * share; e.dispatchEvent(new Event("input")); }, share);
+  await cut(0.05);
+  const gone = await main.locator("#zooms .text:visible").count();
+  await cut(1);
+  check("Weggeschnittener Zoom verschwindet und kommt zurück", gone === 0 && (await main.locator("#zooms .text:visible").count()) === 1);
   await main.evaluate(() => { document.getElementById("preview").currentTime = 2; });
   await sleep(700);
   await main.screenshot({ path: "bericht/hochformat.png" });

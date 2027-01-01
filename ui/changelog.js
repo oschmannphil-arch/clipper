@@ -1,5 +1,10 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.4.1", changes: [
+    "Schneidest du die Stelle mit einem Text oder Zoom weg, verschwindet er mit. Vorher konnte er am Schnitt kurz aufblitzen oder auf dem nächsten Clip landen.",
+  ], en: [
+    "If you cut away the part with a text or zoom, it goes away too. Before, it could flash at the cut or end up on the next clip.",
+  ] },
   { version: "1.4.0", changes: [
     "Hochformat für TikTok, Shorts und Reels: Wähl es im Editor und zieh das Bild, bis das Wichtige zu sehen ist.",
     "Zoom im Editor: Für einen Moment an eine Stelle heranzoomen, zum Beispiel bei einem Kopfschuss.",

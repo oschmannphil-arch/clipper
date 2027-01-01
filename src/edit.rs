@@ -382,7 +382,7 @@ pub fn render(
                 cmd.args(["-stream_loop", "-1", "-i"]).arg(&music.path);
             }
             cmd.args(["-/filter_complex", "graph.txt", "-map", "[vout]", "-map", "[aout]"]);
-            cmd.args(["-t", &format!("{seconds:.6}"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
+            cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
             if paths.len() > 3 {
                 // Auch x264 hält je Thread Bilder. Mehr als acht bringen nichts, gelesen wird immer nur ein Clip zurzeit.
                 let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -502,6 +502,29 @@ mod tests {
         project.segments[0].end = 0.0;
         assert!(render(&project, find, &out, &Job::default(), &|_| {}).is_err());
         assert!(!dir.join("fertig.work").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Sehr kurze Abschnitte werden auf ganze Bilder aufgerundet. ffmpeg darf deshalb nicht hängen bleiben.
+    #[test]
+    fn tiny_sections_finish() {
+        let dir = std::env::temp_dir().join(format!("clipper-kurz-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("a.mp4");
+        let made = ffmpeg("-y -f lavfi -i testsrc2=s=320x180:r=30 -f lavfi -i sine=440 -t 1 -c:a aac").arg(&clip).status().unwrap();
+        assert!(made.success());
+        let segments = vec![Segment { clip: "a.mp4".into(), start: 0.0, end: 0.1, speed: 4.0, focus: 0.5 }; 6];
+        let project = Project {
+            title: "Test".into(), segments, texts: Vec::new(), zooms: Vec::new(), portrait: false, music: None, volumes: None, max_mb: None,
+        };
+        let (out, job) = (dir.join("fertig.part"), Job::default());
+        let (sent, done) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| sent.send(render(&project, |_| Ok(clip.clone()), &out, &job, &|_| {})).unwrap());
+            let result = done.recv_timeout(std::time::Duration::from_secs(30));
+            job.cancel(); // Sonst wartet der Test selbst ewig
+            result.expect("ffmpeg hängt").unwrap();
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

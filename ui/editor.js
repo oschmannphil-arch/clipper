@@ -133,6 +133,7 @@ function draw() {
 
 /** Zu welcher Stelle in welchem Abschnitt jeder Text und Zoom gehört. */
 const anchors = () => [...texts, ...zooms].map((x) => {
+  if (x.cut) return x.cut;
   const i = Math.max(0, segments.findLastIndex((_, i) => before(i) <= x.start));
   const s = segments[i];
   return { x, s, at: s.start + (x.start - before(i)) * s.speed, seconds: x.end - x.start };
@@ -141,10 +142,14 @@ const anchors = () => [...texts, ...zooms].map((x) => {
 /** Ändert die Abschnitte. Texte und Zooms bleiben dabei an ihrer Stelle im Clip. */
 function reshape(change, placed = anchors()) {
   change();
-  for (const { x, s, at, seconds } of placed) {
+  for (const place of placed) {
+    const { x, s, at, seconds } = place;
     const i = segments.indexOf(s);
-    if (i < 0) continue;
-    x.start = before(i) + Math.min(lengthOf(s) - SHORTEST / s.speed, Math.max(0, (at - s.start) / s.speed));
+    const from = (at - s.start) / s.speed;
+    // Die Stelle ist weggeschnitten. Ein Text bleibt am neuen Anfang stehen, ein Zoom wäre dort auf dem falschen Bild.
+    x.cut = i < 0 || from >= lengthOf(s) || (x.factor && from + seconds <= 0) ? place : undefined;
+    if (x.cut) continue;
+    x.start = before(i) + Math.max(0, from);
     x.end = x.start + seconds;
   }
   drawTexts();
@@ -162,7 +167,7 @@ const fit = (text) => {
 const SHORTEST = 0.1;
 /** Die Markertaste drückt man erst, wenn etwas passiert ist. */
 const LEAD = 5;
-for (const id of ["trim-start", "trim-end"]) $(id).onpointerdown = $(id).onkeydown = () => { grip = null; };
+for (const id of ["trim-start", "trim-end"]) $(id).onpointerdown = $(id).onfocus = () => { grip = null; };
 $("trim-start").oninput = (event) => {
   const s = segments[current];
   reshape(() => { s.start = Math.min(Number(event.target.value), s.end - SHORTEST); }, grip ??= anchors());
@@ -231,7 +236,7 @@ function tick() {
   $("clock").textContent = t`${clock(now)} von ${clock(total())}`;
   $("playhead").style.left = `${(100 * video.currentTime) / s.seconds}%`;
   drawPicture(now);
-  $("preview-texts").replaceChildren(...texts.filter((x) => x.text && now >= x.start && now <= x.end)
+  $("preview-texts").replaceChildren(...texts.filter((x) => x.text && !x.cut && now >= x.start && now <= x.end)
     .map((x) => {
       const line = el("p", { className: x.position }, x.text);
       line.style.fontSize = `${7.7 * fit(x.text)}cqmin`;
@@ -247,7 +252,7 @@ $("play").onclick = () => (running ? stop() : start());
 
 const GLIDE = 0.25;
 const portrait = () => $("format").value === "portrait";
-const zoomAt = (now) => zooms.find((z) => now >= z.start && now <= z.end);
+const zoomAt = (now) => zooms.find((z) => !z.cut && now >= z.start && now <= z.end);
 const within = (value) => Math.min(1, Math.max(0, value));
 
 function drawPicture(now) {
@@ -330,7 +335,7 @@ function drawTexts() {
   $("texts").replaceChildren(...texts.map((x, i) => {
     const place = el("select", { ariaLabel: t("Position"), onchange: (e) => { x.position = e.target.value; tick(); } },
       ...[["top", t("Oben")], ["middle", t("Mitte")], ["bottom", t("Unten")]].map(([value, label]) => el("option", { value, selected: x.position === value }, label)));
-    return el("div", { className: "text" },
+    return el("div", { className: "text", hidden: Boolean(x.cut) },
       el("input", { value: x.text, ariaLabel: t("Text"), placeholder: t("Dein Text"), oninput: (e) => { x.text = e.target.value; tick(); } }),
       span(x),
       el("div", { className: "pair" }, place, el("button", { className: "quiet danger", onclick: () => { texts.splice(i, 1); drawTexts(); tick(); } }, t("Entfernen"))));
@@ -347,7 +352,7 @@ function drawZooms() {
   $("zooms").replaceChildren(...zooms.map((z, i) => {
     const factor = el("select", { ariaLabel: t("Stärke"), onchange: (e) => { z.factor = Number(e.target.value); tick(); } },
       ...[1.5, 2, 3, 4].map((n) => el("option", { value: n, selected: z.factor === n }, `${n.toLocaleString(locale)}×`)));
-    return el("div", { className: "text" }, span(z),
+    return el("div", { className: "text", hidden: Boolean(z.cut) }, span(z),
       el("div", { className: "pair" }, factor, el("button", { className: "quiet danger", onclick: () => { zooms.splice(i, 1); drawZooms(); tick(); } }, t("Entfernen"))));
   }));
 }
@@ -394,7 +399,7 @@ function project(title, from, to) {
   const size = $("size").value === "own" ? Number($("own-size").value) : Number($("size").value) || null;
   const mixed = !$("mix-section").hidden && volumes.some((v) => v !== 1);
   const [shift, end] = [before(from), before(to)];
-  const inside = (list) => list.filter((x) => Math.min(x.end, end) > Math.max(x.start, shift))
+  const inside = (list) => list.filter((x) => !x.cut && Math.min(x.end, end) > Math.max(x.start, shift))
     .map((x) => ({ ...x, start: x.start - shift, end: x.end - shift }));
   return {
     title,

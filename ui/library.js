@@ -240,6 +240,8 @@ $("highlight-open").onclick = async () => {
 };
 $("highlight-music").onclick = async () => { tune = await attempt("pick_music") ?? tune; drawTune(); };
 $("highlight-cancel").onclick = () => $("highlight").close();
+// Solange die Clips geladen werden, liefe das Video auch nach Escape weiter.
+$("highlight").oncancel = (event) => { if ($("highlight-cancel").disabled) event.preventDefault(); };
 const openHighlights = async () => {
   const buttons = $("highlight").querySelectorAll("button");
   const date = new Date().toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" });
