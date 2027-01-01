@@ -47,6 +47,8 @@ function pressAnd(after, ...keys) {
 }
 const overlayText = `$t = New-Object Text.StringBuilder 200; foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { [void][Win.K]::GetWindowText($w, $t, 200); break }; Start-Sleep -Milliseconds 30 }; $t.ToString()`;
 const running = (name) => Number(ps(`@(Get-Process ${name} -ErrorAction Ignore).Count`));
+/** Womit ffmpeg gerade beschäftigt ist und seit wann. */
+const coders = () => ps("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\" | ForEach-Object { $_.CreationDate.ToString('HH:mm:ss') + ' ' + $_.CommandLine }; exit 0");
 // Nur die WebView-Prozesse von clipper, andere Programme benutzen denselben Namen.
 const browsers = () => Number(ps("@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object CommandLine -Match 'dev.clipper.desktop').Count"));
 const windows = () => Number(ps("@(Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').Count"));
@@ -641,6 +643,7 @@ try {
     document.ondrop = async (e) => { e.preventDefault(); for (const f of [...e.dataTransfer.files]) got.push(f.name + " " + (await f.arrayBuffer()).byteLength); };
   </script>`);
   const dragOut = async (n, count) => {
+    await card(n).scrollIntoViewIfNeeded(); // sonst liegt die Leiste mit der Auswahl darüber
     const origin = await main.evaluate(async () => ({ ...(await window.__TAURI__.window.getCurrentWindow().innerPosition()), scale: devicePixelRatio }));
     const box = await card(n).boundingBox();
     const [x, y] = [origin.x + (box.x + 60) * origin.scale, origin.y + (box.y + 50) * origin.scale].map(Math.round);
@@ -681,7 +684,10 @@ try {
   await main.keyboard.press("Alt+F5");
   await until("Taste für den Puffer", 10, async () => (await state()).settings.pause_key === "Alt+F5");
   const off = pressAnd(overlayText, "Alt", "F5");
-  await until("Puffer aus", 15, () => running("ffmpeg") === 0);
+  await until("Puffer aus", 10, async () => (await state()).status.state === "paused");
+  // Vorschaubilder für neue Clips dürfen noch fertig werden.
+  const quiet = await until("kein ffmpeg mehr", 40, () => running("ffmpeg") === 0).catch(() => false);
+  check("Ohne Puffer läuft kein ffmpeg", quiet, coders());
   await sleep(6000); // bis die Einblendung weg ist
   const on = pressAnd(overlayText, "Alt", "F5");
   await until("Puffer wieder an", 60, async () => (await state()).status.state === "recording");
