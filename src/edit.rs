@@ -230,9 +230,11 @@ fn graph(project: &Project, infos: &[Info], (w, h): (u32, u32), fps: f64) -> Str
             Position::Middle => "(h-text_h)/2",
             Position::Bottom => "h*0.92-text_h",
         };
+        // Lange Texte werden kleiner, damit sie in die Breite passen. `fit` in `ui/editor.js` rechnet genauso.
+        let fit = (23.0 * (w as f64 / h as f64).max(1.0) / text.text.chars().count() as f64).min(1.0);
         // Text und Schrift liegen als Dateien im Arbeitsordner, damit kein Zeichen den Filter stört.
         g += &format!(
-            ";[{last}]drawtext=fontfile=font.ttf:textfile=text{i}.txt:expansion=none:fontsize='min(w,h)/13':fontcolor=white:\
+            ";[{last}]drawtext=fontfile=font.ttf:textfile=text{i}.txt:expansion=none:fontsize='min(w,h)/13*{fit:.3}':fontcolor=white:\
              borderw={}:bordercolor=black@0.7:x=(w-text_w)/2:y={y}:enable='between(t,{:.3},{:.3})'[text{i}]",
             (w.min(h) / 240).max(1),
             text.start,
@@ -526,6 +528,21 @@ mod tests {
         let both = project(true, vec![segment(0.0, 2.0, 1.0)], vec![zoom(0.0, 2.0, 0.0)], None);
         assert_eq!(export(&both), (1080, 1920, 2.0));
         assert_eq!(colours(1.0), ["blau"; 3]);
+
+        // Ein langer Text passt auch ins Hochformat: Am Rand bleibt das Bild, wie es ohne Text war.
+        let edge = || {
+            let mut cmd = ffmpeg("-i");
+            cmd.arg(&out).args("-frames:v 1 -vf crop=8:200:0:1600,format=gray,signalstats,metadata=print:file=- -f null -".split(' '));
+            let text = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+            text.lines().find_map(|l| l.strip_prefix("lavfi.signalstats.YMAX=")?.parse::<f64>().ok()).unwrap()
+        };
+        let mut long = project(true, vec![segment(0.0, 1.0, 0.0)], Vec::new(), None);
+        export(&long);
+        let plain = edge();
+        let text = "Das war der beste Headshot aller Zeiten, wirklich wahr";
+        long.texts = vec![Text { text: text.into(), start: 0.0, end: 1.0, position: Position::Bottom }];
+        export(&long);
+        assert!((edge() - plain).abs() < 20.0, "{} {plain}", edge());
 
         let bad = project(false, vec![segment(0.0, 1.0, 0.5)], vec![zoom(0.0, 1.0, 7.0)], None);
         assert!(render(&bad, |clip| Ok(dir.join(clip)), &out, &Job::default(), &|_| {}).is_err());

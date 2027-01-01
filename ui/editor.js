@@ -11,6 +11,8 @@ let zooms = [];
 let song = null;
 let volumes = [1, 1, 1];
 let running = false;
+/** Stand vor dem Ziehen am Trimmgriff. So rutscht ein Zoom nicht weg, wenn der Griff nur kurz über ihn hinweggeht. */
+let grip = null;
 
 const lengthOf = (s) => (s.end - s.start) / s.speed;
 const total = () => segments.reduce((sum, s) => sum + lengthOf(s), 0);
@@ -19,7 +21,7 @@ const before = (index) => segments.slice(0, index).reduce((sum, s) => sum + leng
 const position = () => before(current) + Math.min(lengthOf(segments[current]), Math.max(0, (video.currentTime - segments[current].start) / segments[current].speed));
 
 async function load(clip) {
-  const info = await invoke("clip_info", { id: clip.id });
+  const info = await invoke("clip_info", { id: clip.id }).catch((message) => { throw `${nameOf(clip)}: ${message}`; });
   return { clip, start: 0, end: info.seconds, speed: 1, focus: 0.5, seconds: info.seconds, tracks: info.audio_tracks, width: info.width, height: info.height };
 }
 
@@ -57,7 +59,7 @@ function leave() {
   stop();
   video.removeAttribute("src");
   video.load();
-  music.removeAttribute("src");
+  setSong(null);
   show("library");
   refresh();
 }
@@ -66,6 +68,7 @@ function leave() {
 
 function select(index, at) {
   current = index;
+  grip = null;
   const segment = segments[index];
   const src = convertFileSrc(segment.clip.path);
   const jump = () => { video.currentTime = at ?? segment.start; video.playbackRate = segment.speed; };
@@ -90,8 +93,7 @@ function draw() {
   $("speed").value = String(segment.speed);
 
   const move = (from, to) => () => {
-    const [moved] = segments.splice(from, 1);
-    segments.splice(to, 0, moved);
+    reshape(() => segments.splice(to, 0, ...segments.splice(from, 1)));
     select(to);
   };
   const blocks = segments.map((s, i) => {
@@ -111,14 +113,17 @@ function draw() {
     el("div", { className: "pair" },
       el("button", { className: "quiet", disabled: current === 0, onclick: move(current, current - 1) }, t("Nach vorn")),
       el("button", { className: "quiet", disabled: current === last, onclick: move(current, current + 1) }, t("Nach hinten")),
-      el("button", { className: "quiet danger", disabled: !last, onclick: () => { segments.splice(current, 1); select(Math.min(current, last - 1)); } }, t("Abschnitt entfernen")),
+      el("button", { className: "quiet danger", disabled: !last, onclick: () => { reshape(() => segments.splice(current, 1)); select(Math.min(current, last - 1)); } }, t("Abschnitt entfernen")),
       add));
+  const strip = $("sequence").firstElementChild;
+  const open = strip.children[current];
+  strip.scrollLeft = open.offsetLeft - strip.offsetLeft - (strip.clientWidth - open.offsetWidth) / 2;
   $("frame").style.setProperty("--shape", portrait() ? "9 / 16" : `${segments[0].width} / ${segments[0].height}`);
   $("frame").classList.toggle("portrait", portrait());
   $("format-hint").hidden = !portrait();
   $("flags").replaceChildren(...(segment.clip.marks ?? []).filter((at) => at >= segment.start && at <= segment.end).map((at) => {
     const flag = el("button", { className: "flag", title: t`Marker bei ${clock(at)}`, onclick: () => { video.currentTime = Math.max(segment.start, at - LEAD); } });
-    flag.style.left = `${(100 * at) / segment.seconds}%`;
+    flag.style.left = `clamp(7px, ${(100 * at) / segment.seconds}%, 100% - 7px)`;
     return flag;
   }));
   $("export-parts").hidden = !last;
@@ -126,18 +131,46 @@ function draw() {
   tick();
 }
 
+/** Zu welcher Stelle in welchem Abschnitt jeder Text und Zoom gehört. */
+const anchors = () => [...texts, ...zooms].map((x) => {
+  const i = Math.max(0, segments.findLastIndex((_, i) => before(i) <= x.start));
+  const s = segments[i];
+  return { x, s, at: s.start + (x.start - before(i)) * s.speed, seconds: x.end - x.start };
+});
+
+/** Ändert die Abschnitte. Texte und Zooms bleiben dabei an ihrer Stelle im Clip. */
+function reshape(change, placed = anchors()) {
+  change();
+  for (const { x, s, at, seconds } of placed) {
+    const i = segments.indexOf(s);
+    if (i < 0) continue;
+    x.start = before(i) + Math.min(lengthOf(s) - SHORTEST / s.speed, Math.max(0, (at - s.start) / s.speed));
+    x.end = x.start + seconds;
+  }
+  drawTexts();
+  drawZooms();
+}
+
+/** Lange Texte werden kleiner, damit sie in die Breite passen. `graph` in src/edit.rs rechnet genauso. */
+const fit = (text) => {
+  const { width, height } = segments[0];
+  const shape = portrait() ? 1 : Math.max(1, width / height);
+  return Math.min(1, (23 * shape) / [...text].length);
+};
+
 const SHORTEST = 0.1;
 /** Die Markertaste drückt man erst, wenn etwas passiert ist. */
 const LEAD = 5;
+for (const id of ["trim-start", "trim-end"]) $(id).onpointerdown = $(id).onkeydown = () => { grip = null; };
 $("trim-start").oninput = (event) => {
   const s = segments[current];
-  s.start = Math.min(Number(event.target.value), s.end - SHORTEST);
+  reshape(() => { s.start = Math.min(Number(event.target.value), s.end - SHORTEST); }, grip ??= anchors());
   video.currentTime = s.start;
   draw();
 };
 $("trim-end").oninput = (event) => {
   const s = segments[current];
-  s.end = Math.max(Number(event.target.value), s.start + SHORTEST);
+  reshape(() => { s.end = Math.max(Number(event.target.value), s.start + SHORTEST); }, grip ??= anchors());
   video.currentTime = s.end;
   draw();
 };
@@ -149,7 +182,7 @@ $("split").onclick = () => {
   select(current + 1);
 };
 $("speed").onchange = (event) => {
-  segments[current].speed = Number(event.target.value);
+  reshape(() => { segments[current].speed = Number(event.target.value); });
   video.playbackRate = segments[current].speed;
   draw();
 };
@@ -198,7 +231,11 @@ function tick() {
   $("playhead").style.left = `${(100 * video.currentTime) / s.seconds}%`;
   drawPicture(now);
   $("preview-texts").replaceChildren(...texts.filter((x) => x.text && now >= x.start && now <= x.end)
-    .map((x) => el("p", { className: x.position }, x.text)));
+    .map((x) => {
+      const line = el("p", { className: x.position }, x.text);
+      line.style.fontSize = `${7.7 * fit(x.text)}cqmin`;
+      return line;
+    }));
 }
 video.onseeked = () => { if (segments.length) tick(); };
 video.onerror = playAsBlob;
@@ -227,9 +264,13 @@ function pan(dx, dy) {
   const zoom = zoomAt(position());
   const s = segments[current];
   if (zoom) {
-    zoom.x = within(zoom.x - dx / (zoom.factor - 1));
+    const x = zoom.x - dx / (zoom.factor - 1);
+    zoom.x = within(x);
     zoom.y = within(zoom.y - dy / (zoom.factor - 1));
-  } else if (portrait()) {
+    // Am Rand des Zooms wandert der Ausschnitt des Hochformats weiter.
+    dx = ((zoom.x - x) * (zoom.factor - 1)) / zoom.factor;
+  }
+  if (portrait()) {
     const spare = (s.width / s.height) * (16 / 9) - 1;
     if (spare > 0) s.focus = within(s.focus - dx / spare);
   }
@@ -244,9 +285,10 @@ $("frame").onpointerdown = (event) => {
   $("frame").setPointerCapture(event.pointerId);
 };
 $("frame").onpointermove = (event) => {
-  if (!held) return;
+  if (!held || event.buttons !== 1 || !$("frame").classList.contains("movable")) return;
   const [dx, dy] = [event.clientX - held[0], event.clientY - held[1]];
   if (!dragged && Math.hypot(dx, dy) < 4) return;
+  if (!dragged) stop(); // Sonst läuft das Video aus dem Zoom heraus, den man gerade verschiebt
   dragged = true;
   held = [event.clientX, event.clientY];
   pan(dx / $("frame").clientWidth, dy / $("frame").clientHeight);
@@ -310,6 +352,7 @@ function drawZooms() {
 }
 $("add-zoom").onclick = () => {
   stop();
+  if (zoomAt(position())) return toast(t("Hier ist schon ein Zoom. Zieh das Bild oder geh an eine andere Stelle."));
   zooms.push({ ...fromHere(2), factor: 2, x: 0.5, y: 0.5 });
   drawZooms();
   tick();
@@ -328,7 +371,7 @@ function setSong(path) {
   song = path ? { path, volume: 0.4 } : null;
   music.pause();
   if (path) music.src = convertFileSrc(path);
-  else music.removeAttribute("src");
+  else { music.removeAttribute("src"); music.load(); }
   drawMusic();
 }
 $("pick-music").onclick = async () => {

@@ -185,6 +185,8 @@ dialog footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 #link, #job, #highlight { width: 460px; }
 #link p, #link .inline, #highlight p, #highlight .pair, #job progress { margin: 14px 0; }
 #highlight .pair { flex-wrap: nowrap; }
+#highlight .inline { display: flex; }
+#highlight-clips { min-width: 0; max-width: none; }
 #highlight-music { flex-shrink: 0; }
 #highlight-song { overflow-wrap: anywhere; }
 #link footer, #highlight footer { justify-content: flex-end; }
@@ -295,6 +297,10 @@ dialog footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 #export, #export-parts { width: 100%; }
 
 @media (max-width: 980px) {
+  #toolbar { flex-wrap: wrap; }
+  #search { flex: 1 1 120px; }
+  #tags { order: 1; flex-basis: 100%; }
+  #tags:empty { display: none; }
   #rate { display: none; }
   .editor-body { grid-template-columns: 1fr; grid-auto-rows: max-content; overflow-y: auto; }
   #screen { flex: none; height: 300px; }

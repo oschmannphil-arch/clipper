@@ -132,7 +132,7 @@ export default {
   "Wähle mindestens ein Video aus.": "Select at least one video.", "Zusammenschnitt": "Montage", "In den Papierkorb?": "Move to recycle bin?",
   "{} bearbeitet": "{} edited", "{} klein": "{} small",
 
-  "{} Marker": "{} markers",
+  "1 Marker": "1 marker", "{} Marker": "{} markers",
   "Highlight-Video": "Highlight video",
   "Hängt die Clips in der Reihenfolge aneinander, in der sie entstanden sind. Die Originale bleiben, wie sie sind.": "Joins the clips in the order they were made. The originals stay as they are.",
   "Auto-Clips von heute": "Today's auto clips", "Auto-Clips der letzten 7 Tage": "Auto clips from the last 7 days", "Alle Clips von heute": "All of today's clips",
@@ -161,7 +161,8 @@ export default {
   "Format": "Format", "Wie das Original": "Same as the original", "Hochformat (TikTok, Shorts, Reels)": "Vertical (TikTok, Shorts, Reels)",
   "Zieh das Bild zur Seite, bis das Wichtige zu sehen ist.": "Drag the picture sideways until the important part is visible.",
   "Zoom": "Zoom", "Hier heranzoomen": "Zoom in here", "Stärke": "Strength",
-  "Zieh das Bild, bis die richtige Stelle zu sehen ist.": "Drag the picture until the right spot is visible.",
+  "Im Zoom kannst du das Bild ziehen, bis die richtige Stelle zu sehen ist.": "While zoomed in, drag the picture until the right spot is visible.",
+  "Hier ist schon ein Zoom. Zieh das Bild oder geh an eine andere Stelle.": "There is already a zoom here. Drag the picture or move to another spot.",
   "Text": "Text", "Text einfügen": "Add text", "Dein Text": "Your text", "Position": "Position", "Oben": "Top", "Mitte": "Middle", "Unten": "Bottom", "Von": "From", "bis": "to",
   "Musik": "Music", "Datei wählen": "Choose file", "Läuft unter dem ganzen Video.": "Plays under the whole video.",
   "Lautstärke": "Volume", "Spiel": "Game", "Discord": "Discord", "Hörst du erst in der gespeicherten Kopie.": "You'll only hear this in the saved copy.",

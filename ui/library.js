@@ -121,7 +121,7 @@ function card(clip) {
 function fillCard(node, clip) {
   node.clip = clip;
   node.querySelector(".name").textContent = nameOf(clip);
-  node.querySelector(".meta").textContent = [clip.auto && clip.game, megabytes(clip.bytes), clip.marks?.length && t`${clip.marks.length} Marker`, ...clip.tags].filter(Boolean).join(", ");
+  node.querySelector(".meta").textContent = [clip.auto && clip.game, megabytes(clip.bytes), clip.marks?.length && (clip.marks.length === 1 ? t("1 Marker") : t`${clip.marks.length} Marker`), ...clip.tags].filter(Boolean).join(", ");
   node.querySelector(".check").checked = chosen.has(clip.id);
   node.classList.toggle("chosen", chosen.has(clip.id));
   drawStar(node.querySelector(".star"), clip.favorite);
@@ -217,16 +217,19 @@ const highlights = [
 // Alle Clips liegen beim Export zugleich im Speicher, in 1440p braucht jeder rund 50 MB.
 const MOST = 30;
 let tune = null;
+let picks = [];
 
-/** Die Clips der Auswahl `index`, älteste zuerst. */
-const pickHighlights = (index) => videosFor().filter(highlights[index][1]).sort((a, b) => b.created - a.created).slice(0, MOST).reverse();
+/** Die neuesten passenden Clips, älteste zuerst. */
+const pickHighlights = (test) => videosFor().filter(test).sort((a, b) => b.created - a.created).slice(0, MOST).reverse();
 
 function drawTune() {
   $("highlight-song").textContent = tune ? fileName(tune) : t("Ohne Musik");
 }
 $("highlight-open").onclick = async () => {
   await refresh();
-  const counts = highlights.map((_, i) => pickHighlights(i).length);
+  // Einmal beim Öffnen gewählt, sonst passt die Auswahl nach Mitternacht oder nach einem Löschen nicht mehr.
+  picks = highlights.map(([, test]) => pickHighlights(test));
+  const counts = picks.map((clips) => clips.length);
   const first = counts.findIndex((n) => n > 0);
   if (first < 0) return toast(t("Dafür fehlen noch Clips. Speichere heute welche oder gib deinen besten einen Stern."));
   $("highlight-clips").replaceChildren(...highlights.map(([label], i) =>
@@ -237,10 +240,14 @@ $("highlight-open").onclick = async () => {
 };
 $("highlight-music").onclick = async () => { tune = await attempt("pick_music") ?? tune; drawTune(); };
 $("highlight-cancel").onclick = () => $("highlight").close();
-const openHighlights = () => {
-  $("highlight").close();
+const openHighlights = async () => {
+  const buttons = $("highlight").querySelectorAll("button");
   const date = new Date().toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" });
-  return edit(pickHighlights(Number($("highlight-clips").value)), t`Highlights vom ${date}`, tune);
+  for (const button of buttons) button.disabled = true;
+  const opened = await edit(picks[$("highlight-clips").value], t`Highlights vom ${date}`, tune);
+  for (const button of buttons) button.disabled = false;
+  if (opened) $("highlight").close();
+  return opened;
 };
 $("highlight-edit").onclick = openHighlights;
 // Wer das Speichern abbricht, steht mit allen Clips im Editor und kann dort weitermachen.
@@ -315,6 +322,7 @@ for (const id of ["player-title", "player-tags"]) $(id).onkeydown = (e) => { if 
 export function editClip(id) {
   const clip = clips.find((c) => c.id === id);
   $("player").close();
+  $("highlight").close();
   if (clip) edit([clip], t`${nameOf(clip)} bearbeitet`);
 }
 // Ein neuer Name muss erst gespeichert sein, denn er ändert die id.
