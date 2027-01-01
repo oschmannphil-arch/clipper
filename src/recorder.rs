@@ -848,7 +848,7 @@ mod tests {
         let (sent, tapes) = channel();
         let recorder = Recorder::new(Settings { overlay: false, ..Settings::default() }, std::sync::mpsc::channel().0, move |tape| sent.send(tape.picture).unwrap());
         // Für diesen Weg gibt es keinen Ersatz mehr.
-        let target = game(Grab::Area { x: 0, y: 0 }, 8, "Spiel");
+        let target = game(Grab::Area { x: 0, y: 0, fast: false }, 8, "Spiel");
         recorder.retarget(Some(target.clone()));
         *recorder.filled.lock().unwrap() = Some("Spiel".into());
         let path = std::env::temp_dir().join(format!("clipper-leer-{}", std::process::id()));

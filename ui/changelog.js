@@ -1,5 +1,10 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.5", changes: [
+    "Kommt das Bild eines Spiels weder aus seinem Fenster noch vom Bildschirm an, nutzt clipper vor dem langsamsten Aufnahmeweg jetzt erst einen schnellen über die Grafikkarte. Sonst konnten Spiel und Clip stark ruckeln.",
+  ], en: [
+    "If the picture of a game arrives neither from its window nor from the display, clipper now tries a fast way through the graphics card before the slowest one. Otherwise game and clip could stutter badly.",
+  ] },
   { version: "1.5.4", changes: [
     "Hängt das Bild eines Spiels oder bleibt es schwarz, merkt clipper das und nimmt von selbst den Bildschirm auf. Auto-Clips sehen dann auch wieder das richtige Bild.",
     "Schiebt sich dabei Discord oder ein anderes Fenster vor das Spiel, macht die Aufnahme mit „Nur wenn ein Spiel läuft“ Pause. Mit „Spiel, sonst Hauptbildschirm“ läuft sie weiter, und du siehst das Fenster im Clip.",

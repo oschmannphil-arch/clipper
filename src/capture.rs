@@ -161,23 +161,23 @@ fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
         scale: false,
         steady: false,
     };
+    // Im eigenen Takt schläft ddagrab, unter Windows bis zu 16 ms zu lang, und Bilder kommen doppelt.
+    // So schnell und ohne `dup_frames` wartet es dagegen auf jedes neue Bild von Windows.
+    // shortcut: Steht auf dem Bildschirm alles still, bleiben das letzte Bild und der Ton danach bis zur nächsten Änderung in ffmpeg.
+    let dda = |part: String| Input { label: "dda", args: format!("-r {fps} -f lavfi -i ddagrab=framerate=500:dup_frames=0{part}"), gpu: true, scale, steady: false };
     match target.grab {
         Grab::Screen { handle, primary } => {
             let mut list = vec![gfx(format!("hmonitor={handle}"))];
             if primary {
-                // Im eigenen Takt schläft ddagrab, unter Windows bis zu 16 ms zu lang, und Bilder kommen doppelt.
-                // So schnell und ohne `dup_frames` wartet es dagegen auf jedes neue Bild von Windows.
-                // shortcut: Steht auf dem Bildschirm alles still, bleiben das letzte Bild und der Ton danach bis zur nächsten Änderung in ffmpeg.
-                let args = format!("-r {fps} -f lavfi -i ddagrab=framerate=500:dup_frames=0");
-                let dda = Input { label: "dda", args, gpu: true, scale, steady: false };
                 // gfxcapture verkleinert gleich selbst, malt unter Windows 10 aber einen gelben Rahmen.
-                list.insert(usize::from(scale || crate::sources::BORDERLESS_WINDOW_CAPTURE()), dda);
+                list.insert(usize::from(scale || crate::sources::BORDERLESS_WINDOW_CAPTURE()), dda(String::new()));
             }
             list.push(gdi);
             list
         }
         // Nie mit GDI: Das zeigt bei fast allen Spielen dauerhaft, was vor ihrem ersten Bild im Fenster war.
         Grab::Window { handle } => vec![gfx(format!("hwnd={handle}"))],
+        Grab::Area { x, y, fast: true } => vec![dda(format!(":offset_x={x}:offset_y={y}:video_size={}x{}", target.rect.w, target.rect.h)), gdi],
         Grab::Area { .. } => vec![gdi],
         Grab::Exclusive => Vec::new(),
     }
@@ -309,8 +309,8 @@ pub fn detect(settings: &Settings, target: &Target, known: &mut Vec<String>, can
         }
         for video in variants(input, settings.encoder, size) {
             if test(&video)? {
-                // Ein Ersatz wird nicht gemerkt, sonst bliebe es nach einem einzelnen Aussetzer bei der CPU.
-                if video.encoder != Encoder::Cpu || settings.encoder == Encoder::Cpu {
+                // Ein Ersatz wird nicht gemerkt, sonst bliebe es nach einem einzelnen Aussetzer bei der CPU oder bei GDI.
+                if input.gpu && (video.encoder != Encoder::Cpu || settings.encoder == Encoder::Cpu) {
                     known.retain(|label| !label.starts_with(input.label));
                     known.push(video.label.clone());
                 }

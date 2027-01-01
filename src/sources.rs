@@ -17,7 +17,8 @@ pub enum Grab {
     Screen { handle: isize, primary: bool },
     Window { handle: isize },
     /// Der Teil des Bildschirms, an dem ein Fenster gerade liegt.
-    Area { x: i32, y: i32 },
+    /// Auf dem Hauptbildschirm geht das zuerst schnell über die Grafikkarte, mit GDI kostet es viel Leistung.
+    Area { x: i32, y: i32, fast: bool },
     /// Ein Spiel hat den Bildschirm im exklusiven Vollbild für sich allein und malt an Windows vorbei. Das Bild davon ist
     /// Glückssache: mal das Spiel, mal Schwarz, mal der Desktop dahinter mit allem, was dort offen ist.
     Exclusive,
@@ -191,13 +192,15 @@ impl Watcher {
     }
 }
 
-/// Dasselbe Spiel, aber vom Bildschirm statt aus seinem Fenster, danach mit GDI statt mit dem schnellen Weg, der ab Windows 11
-/// 24H2 stehen bleiben kann. `None`, wenn das Fenster über den Rand ragt oder es keinen Weg mehr gibt.
+/// Dasselbe Spiel auf dem nächsten Weg: vom Bildschirm statt aus seinem Fenster, dann mit der Duplizierung des Bildschirms, denn
+/// beides andere kann ab Windows 11 24H2 stehen bleiben. GDI kommt zuletzt, damit ruckeln Spiel und Clip. `None`, wenn das Fenster
+/// über den Rand ragt oder es keinen Weg mehr gibt.
 pub fn screen_behind(target: &Target) -> Option<Target> {
     let Rect { x, y, w, h } = target.rect;
     match target.grab {
         Grab::Window { .. } => {}
-        Grab::Screen { .. } => return Some(Target { grab: Grab::Area { x, y }, ..target.clone() }),
+        Grab::Screen { primary, .. } => return Some(Target { grab: Grab::Area { x, y, fast: primary }, ..target.clone() }),
+        Grab::Area { fast: true, .. } => return Some(Target { grab: Grab::Area { x, y, fast: false }, ..target.clone() }),
         Grab::Area { .. } | Grab::Exclusive => return None,
     }
     let inside = |m: Rect| x >= m.x && y >= m.y && x + w as i32 <= m.x + m.w as i32 && y + h as i32 <= m.y + m.h as i32;
@@ -205,7 +208,7 @@ pub fn screen_behind(target: &Target) -> Option<Target> {
     Some(if fills(target.rect, monitor.rect) {
         Target { grab: Grab::Screen { handle: monitor.handle, primary: monitor.primary }, rect: monitor.rect, ..target.clone() }
     } else {
-        Target { grab: Grab::Area { x, y }, ..target.clone() }
+        Target { grab: Grab::Area { x, y, fast: monitor.primary }, ..target.clone() }
     })
 }
 
@@ -249,6 +252,20 @@ fn untick(layers: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GDI bremst Spiel und Aufnahme, also kommt es erst, wenn nichts anderes mehr bleibt.
+    #[test]
+    fn the_slow_way_comes_last() {
+        let ways = |primary| {
+            let rect = Rect { x: 0, y: 0, w: 2560, h: 1440 };
+            let first = Target { grab: Grab::Screen { handle: 1, primary }, rect, pid: Some(7), game: Some("Spiel".into()) };
+            std::iter::successors(screen_behind(&first), screen_behind).map(|target| target.grab).collect::<Vec<_>>()
+        };
+        let area = |fast| Grab::Area { x: 0, y: 0, fast };
+        assert_eq!(ways(true), [area(true), area(false)]);
+        // Andere Bildschirme findet die Duplizierung nicht.
+        assert_eq!(ways(false), [area(false)]);
+    }
 
     #[test]
     fn a_window_on_the_next_display_covers_nothing() {
