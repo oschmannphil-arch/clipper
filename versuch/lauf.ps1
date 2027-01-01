@@ -1,32 +1,28 @@
-# Welche Windows-Einstellungen machen aus dem gewöhnlichen Vollbild ein exklusives, und hilft Zurücknehmen sofort?
+# Wann gerät ein DirectX-12-Spiel ins exklusive Vollbild, und was sieht die Aufnahme dann?
 $store = "HKCU:/System/GameConfigStore"; $layers = "HKCU:/Software/Microsoft/Windows NT/CurrentVersion/AppCompatFlags/Layers"
 "Windows: " + [Environment]::OSVersion.Version
-"Ab Werk:"; Get-ItemProperty $store -ErrorAction Ignore | Select-Object Game* | Format-List | Out-String | % Trim
 [void](New-Item $store -Force -ErrorAction Ignore); [void](New-Item $layers -Force)
-$script:n = 0
-function Run($name, $art, [scriptblock]$vorher) {
-  $script:n++; $exe = "$PWD\spiel$($script:n).exe"; Copy-Item vollbild.exe $exe
+$tick = "~ DISABLEDXMAXIMIZEDWINDOWEDMODE"; $script:n = 0
+function Run($name, $spiel, [scriptblock]$vorher, [switch]$sehen) {
+  $script:n++; $exe = "$PWD\spiel$($script:n).exe"; $aus = "aus$($script:n).txt"; Copy-Item "$spiel.exe" $exe
   & $vorher $exe
-  $p = Start-Process $exe $art -PassThru -NoNewWindow -RedirectStandardOutput "aus$($script:n).txt"; $p.WaitForExit()
-  $line = Get-Content "aus$($script:n).txt" | Where-Object { $_ -match "^s=4 " }
-  "{0,-46} {1,-5} {2}" -f $name, $art, $line
+  $art = @{}; if ($spiel -eq "elf") { $art.ArgumentList = "sync" }
+  $p = Start-Process $exe @art -PassThru -NoNewWindow -RedirectStandardOutput $aus
+  if ($sehen) {
+    Start-Sleep -Milliseconds 1500
+    $hwnd = (Select-String 'hwnd=(\d+)' $aus).Matches[0].Groups[1].Value
+    python versuch/messen.py $hwnd 1.5 2>&1
+  }
+  $p.WaitForExit()
+  "{0,-44} {1,-7} {2}" -f $name, $spiel, ((Get-Content $aus | Where-Object { $_ -match "^(s=7|Zeile|WARP|Set)" }) -join " | ")
 }
-function Tweak($values) { foreach ($k in $values.Keys) { Set-ItemProperty $store $k $values[$k] -Type DWord } }
-function Clear-Tweak { foreach ($k in "GameDVR_FSEBehaviorMode", "GameDVR_FSEBehavior", "GameDVR_HonorUserFSEBehaviorMode", "GameDVR_DXGIHonorFSEWindowsCompatible") { Set-ItemProperty $store $k 0 -Type DWord } }
-foreach ($art in "blt", "sync") {
-  Run "ab Werk" $art {}
-  Run "nur FSEBehaviorMode=2" $art { Tweak @{ GameDVR_FSEBehaviorMode = 2 } }
-  Run "dazu HonorUserFSEBehaviorMode=1" $art { Tweak @{ GameDVR_HonorUserFSEBehaviorMode = 1 } }
-  Run "dazu DXGIHonorFSEWindowsCompatible=1" $art { Tweak @{ GameDVR_DXGIHonorFSEWindowsCompatible = 1; GameDVR_FSEBehavior = 2 } }
-  Run "alles wieder 0" $art { Clear-Tweak }
-  Run "Haken bei Kompatibilität" $art { param($exe) Set-ItemProperty $layers $exe "~ DISABLEDXMAXIMIZEDWINDOWEDMODE" }
-  Run "derselbe Haken wieder weg" $art { param($exe) Set-ItemProperty $layers $exe "~ DISABLEDXMAXIMIZEDWINDOWEDMODE"; Remove-ItemProperty $layers $exe }
-}
-"--- dasselbe Programm: erst mit Haken, dann ohne"
-$exe = "$PWD\gleich.exe"; Copy-Item vollbild.exe $exe
-foreach ($haken in $true, $false) {
-  if ($haken) { Set-ItemProperty $layers $exe "~ DISABLEDXMAXIMIZEDWINDOWEDMODE" } else { Remove-ItemProperty $layers $exe }
-  (Start-Process $exe "blt" -PassThru -NoNewWindow -RedirectStandardOutput "g.txt").WaitForExit()
-  "Haken=$haken  " + (Get-Content g.txt | Where-Object { $_ -match "^s=4 " })
+foreach ($spiel in "zwoelf", "elf") {
+  Run "ab Werk" $spiel {} -sehen:($spiel -eq "zwoelf")
+  Run "Haken" $spiel { param($exe) Set-ItemProperty $layers $exe $tick } -sehen:($spiel -eq "zwoelf")
+  Run "EFSEFeatureFlags=0, Enabled=0, FSE=2" $spiel {
+    foreach ($v in @(@("GameDVR_EFSEFeatureFlags", 0), @("GameDVR_Enabled", 0), @("GameDVR_FSEBehaviorMode", 2), @("GameDVR_FSEBehavior", 2), @("GameDVR_HonorUserFSEBehaviorMode", 1), @("GameDVR_DXGIHonorFSEWindowsCompatible", 1))) { Set-ItemProperty $store $v[0] $v[1] -Type DWord } }
+  Run "__COMPAT_LAYER" $spiel { $env:__COMPAT_LAYER = $tick }
+  $env:__COMPAT_LAYER = $null
+  Run "danach wieder ohne" $spiel {}
 }
 exit 0

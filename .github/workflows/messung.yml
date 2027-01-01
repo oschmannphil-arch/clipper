@@ -2,7 +2,7 @@ name: Messung
 on: push
 permissions: {}
 jobs:
-  vollbildart:
+  zwoelf:
     strategy:
       fail-fast: false
       matrix:
@@ -11,5 +11,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: gcc -O1 -o vollbild.exe versuch/vollbild.c -ld3d11 -ldxgi -lshell32 -lgdi32 -ldxguid -luuid
+      - run: gcc -O1 -o elf.exe versuch/elf.c -ld3d11 -ldxgi -lshell32 -lgdi32 -ldxguid -luuid
+      - run: gcc -O1 -o zwoelf.exe versuch/zwoelf.c -ld3d12 -ldxgi -lgdi32 -ldxguid -luuid
+      - run: pip install -q windows-capture
       - run: ./versuch/lauf.ps1
