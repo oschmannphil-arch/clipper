@@ -1,13 +1,18 @@
-name: Geschützter Ordner
+name: RAM im Fenster
 on: push
 permissions: {}
 jobs:
   messung:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - run: npm install --no-save --no-package-lock playwright-core@1.66.1
       - run: |
-          Invoke-WebRequest https://github.com/oschmannphil-arch/clipper/releases/download/v1.3.1/clipper_1.3.1_x64-setup.exe -OutFile setup.exe
-          Start-Process ./setup.exe /S -Wait
-      - run: tests/schutz.ps1
+          foreach ($v in (Get-Content versionen.txt)) {
+            Invoke-WebRequest "https://github.com/oschmannphil-arch/clipper/releases/download/v$v/clipper_${v}_x64-setup.exe" -OutFile "$v.exe"
+            Start-Process "./$v.exe" /S -Wait
+            node messen.mjs $v
+            Get-Process clipper, ffmpeg -ErrorAction Ignore | Stop-Process -Force
+            Start-Sleep 4
+          }
