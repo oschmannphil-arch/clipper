@@ -14,6 +14,7 @@ mod settings;
 mod share;
 mod sight;
 mod sources;
+mod taskbar;
 mod text;
 mod update;
 
@@ -207,7 +208,6 @@ fn set_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Outco
         let before = app.taken.lock().unwrap().clone();
         let _ = handle.global_shortcut().unregister_all();
         let taken = register_hotkeys(&handle, &new);
-        capture::log(&format!("Tasten neu: {:?}, belegt {taken:?}", new.hotkeys()));
         // Eine neue Taste, die nicht geht, ist ein Fehler. Eine alte darf weiter klemmen.
         if let Some(key) = taken.iter().find(|k| !before.contains(k)) {
             let message = say!("{key} ist schon von einem anderen Programm belegt.", "Another program already uses {key}.");
@@ -272,7 +272,6 @@ fn register_hotkeys(handle: &AppHandle, settings: &Settings) -> Vec<String> {
 }
 
 fn on_hotkey(handle: &AppHandle, pressed: &Shortcut) {
-    capture::log(&format!("Taste: {pressed:?}"));
     let settings = handle.state::<App>().recorder.active();
     let is = |keys: &str| keys.parse::<Shortcut>().is_ok_and(|s| s == *pressed);
     if let Some(shortcut) = settings.shortcuts.iter().find(|s| is(&s.keys)) {
@@ -538,9 +537,9 @@ fn drag_clips(handle: AppHandle, app: State<App>, ids: Vec<String>) -> Outcome {
     let paths: Vec<_> = clips::list(&app.settings().dir).into_iter().filter(|c| ids.contains(&c.id)).map(|c| c.path).collect();
     #[cfg(windows)]
     let run = move || {
-        capture::log(&format!("Ziehen: Anfang {paths:?}"));
-        let done = share::drag(&paths);
-        capture::log(&format!("Ziehen: Ende {done:?}"));
+        if let Err(e) = share::drag(&paths) {
+            capture::log(&format!("Ziehen: {e}"));
+        }
     };
     #[cfg(windows)]
     return handle.run_on_main_thread(run).map_err(|e| e.to_string());
@@ -804,6 +803,7 @@ fn watch_state(handle: &AppHandle) {
         let playing = app.recorder.game();
         if game != playing {
             game = playing;
+            capture::log(&format!("Spiel: {}", game.as_deref().unwrap_or("keins")));
             // Auch ein fest gewähltes Fenster gilt als Spiel, clipper ginge sonst gleich nach dem Öffnen wieder zu.
             if app.recorder.playing() && app.settings().close_in_game && !app.editing.load(Ordering::Relaxed)
                 && let Some(window) = handle.get_webview_window("main")
@@ -853,8 +853,9 @@ fn show_window(handle: &AppHandle) {
             let (title_bar, [r, g, b]) = look(handle.state::<App>().settings().theme);
             builder.theme(Some(title_bar)).background_color(Color(r, g, b, 255)).build()
         });
-        if let Err(e) = build {
-            capture::log(&format!("Fenster: {e}"));
+        match build {
+            Ok(_) => taskbar::release(),
+            Err(e) => capture::log(&format!("Fenster: {e}")),
         }
         drop(lock);
         look_for_update(&handle);
@@ -885,6 +886,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let log_file = app.path().app_log_dir()?.join("clipper.log");
     capture::open_log(&log_file);
+    std::panic::set_hook(Box::new(|info| capture::log(&format!("Absturz: {info}").replace('\n', " "))));
     capture::log(concat!("clipper ", env!("CARGO_PKG_VERSION")));
 
     let settings_file = app.path().app_config_dir()?.join("settings.json");
@@ -1003,6 +1005,8 @@ fn main() {
                 }
                 // Auch minimiert soll keine Oberfläche Speicher belegen.
                 WindowEvent::Resized(_) if !editing && window.is_minimized().unwrap_or(false) => {
+                    let handle = window.app_handle().clone();
+                    taskbar::hold(move || show_window(&handle));
                     let _ = window.destroy();
                 }
                 _ => {}

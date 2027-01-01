@@ -243,14 +243,17 @@ mod platform {
     fn exe_of(pid: u32) -> String {
         unsafe {
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if process.is_null() {
-                return String::new();
-            }
             let mut buffer = [0u16; 1024];
             let mut size = buffer.len() as u32;
-            let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut size);
-            CloseHandle(process);
-            if ok == 0 { String::new() } else { text(&buffer) }
+            if !process.is_null() {
+                let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut size);
+                CloseHandle(process);
+                if ok != 0 {
+                    return text(&buffer);
+                }
+            }
+            // Ein Spiel kann sich gegen Nachfragen schützen. Der Dateiname allein reicht im Vollbild auch.
+            crate::audio::processes().into_iter().find(|(id, _, _)| *id == pid).map(|(_, _, name)| name).unwrap_or_default()
         }
     }
 

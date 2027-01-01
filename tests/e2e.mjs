@@ -47,6 +47,8 @@ function pressAnd(after, ...keys) {
 }
 const overlayText = `$t = New-Object Text.StringBuilder 200; foreach ($i in 1..150) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { [void][Win.K]::GetWindowText($w, $t, 200); break }; Start-Sleep -Milliseconds 30 }; $t.ToString()`;
 const running = (name) => Number(ps(`@(Get-Process ${name} -ErrorAction Ignore).Count`));
+/** Womit ffmpeg gerade beschäftigt ist und seit wann. */
+const coders = () => ps("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\" | ForEach-Object { $_.CreationDate.ToString('HH:mm:ss') + ' ' + $_.CommandLine }; exit 0");
 // Nur die WebView-Prozesse von clipper, andere Programme benutzen denselben Namen.
 const browsers = () => Number(ps("@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object CommandLine -Match 'dev.clipper.desktop').Count"));
 const windows = () => Number(ps("@(Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').Count"));
@@ -69,7 +71,7 @@ function probe(file) {
   const video = out.streams.find((s) => s.codec_type === "video");
   const errors = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-f", "null", "-"], { encoding: "utf8" }).stderr;
   // Helligkeit und Kontrast des letzten Bildes, damit ein schwarzes Bild auffällt.
-  const stats = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vf", "signalstats,metadata=print:file=-", "-an", "-f", "null", "-"], { encoding: "utf8" }).stdout;
+  const stats = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vf", "signalstats,metadata=print:file=-", "-an", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 1e8 }).stdout;
   const last = (key) => Number([...stats.matchAll(new RegExp(`${key}=([\\d.]+)`, "g"))].at(-1)?.[1]);
   // Ohne echten Ton steht in der Datei zwar eine Spur, aber sie ist leer.
   const audible = Math.min(...out.streams.filter((s) => s.codec_type === "audio").map((s) => Number(s.duration)));
@@ -641,6 +643,7 @@ try {
     document.ondrop = async (e) => { e.preventDefault(); for (const f of [...e.dataTransfer.files]) got.push(f.name + " " + (await f.arrayBuffer()).byteLength); };
   </script>`);
   const dragOut = async (n, count) => {
+    await card(n).scrollIntoViewIfNeeded(); // sonst liegt die Leiste mit der Auswahl darüber
     const origin = await main.evaluate(async () => ({ ...(await window.__TAURI__.window.getCurrentWindow().innerPosition()), scale: devicePixelRatio }));
     const box = await card(n).boundingBox();
     const [x, y] = [origin.x + (box.x + 60) * origin.scale, origin.y + (box.y + 50) * origin.scale].map(Math.round);
@@ -681,7 +684,10 @@ try {
   await main.keyboard.press("Alt+F5");
   await until("Taste für den Puffer", 10, async () => (await state()).settings.pause_key === "Alt+F5");
   const off = pressAnd(overlayText, "Alt", "F5");
-  await until("Puffer aus", 15, () => running("ffmpeg") === 0);
+  await until("Puffer aus", 10, async () => (await state()).status.state === "paused");
+  // Vorschaubilder für neue Clips dürfen noch fertig werden.
+  const quiet = await until("kein ffmpeg mehr", 40, () => running("ffmpeg") === 0).catch(() => false);
+  check("Ohne Puffer läuft kein ffmpeg", quiet, coders());
   await sleep(6000); // bis die Einblendung weg ist
   const on = pressAnd(overlayText, "Alt", "F5");
   await until("Puffer wieder an", 60, async () => (await state()).status.state === "recording");
@@ -806,11 +812,31 @@ try {
   await sleep(2500);
   await main.screenshot({ path: "bericht/bibliothek.png" });
   await browser.close();
-  ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);';
-    [void][Win.M]::ShowWindowAsync((Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').MainWindowHandle, 6)`);
-  await until("Browser nach Minimieren beendet", 30, () => !browsers());
+  const showAs = (command) => ps(`Add-Type -Namespace Win -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int c);';
+    [void][Win.M]::ShowWindowAsync((Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').MainWindowHandle, ${command})`);
+  const minimize = async () => {
+    showAs(6);
+    await until("Browser nach Minimieren beendet", 30, () => !browsers());
+  };
+  // Erst nachsehen, dann speichern: Solange die Einblendung zu sehen ist, hält Windows die für das Hauptfenster.
+  await minimize();
+  check("Minimiert bleibt clipper in der Taskleiste", windows() === 1);
+  memory("Arbeitsspeicher minimiert");
+  showAs(9);
+  await until("Oberfläche aus der Taskleiste zurück", 30, browsers);
+  await connect();
+  await show();
+  check("Aus der Taskleiste geöffnet, genau ein Fenster", windows() === 1 && !(await main.evaluate(() => document.hidden)));
+  await browser.close();
+  await minimize();
   await created(".mp4", () => press("F8"));
   check("Minimiert ohne Browser, Clips gehen weiter", running("clipper") === 1 && running("ffmpeg") === 1);
+  // Auch der Platzhalter lässt sich schließen, die Aufnahme läuft trotzdem weiter.
+  await until("Einblendung weg, Platzhalter da", 15, windows);
+  ps("[void](Get-Process clipper | Where-Object MainWindowTitle -eq 'clipper').CloseMainWindow()");
+  await until("Platzhalter zu", 15, () => !windows());
+  check("Aus der Taskleiste geschlossen läuft clipper weiter", running("clipper") === 1 && running("ffmpeg") === 1);
+  memory("Arbeitsspeicher geschlossen");
   // Ohne Spiel führt ein Klick auf die Einblendung zum Bearbeiten, auch wenn das Fenster zu ist.
   await sleep(8000); // Die vorige Einblendung würde beim Erscheinen der neuen verschwinden.
   const clicked = pressAnd(`foreach ($i in 1..300) { $w = [Win.K]::FindWindow('clipper-overlay', [NullString]::Value); if ($w -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 30 };

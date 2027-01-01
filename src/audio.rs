@@ -386,6 +386,8 @@ fn run_slot(slot: Slot, pid: Option<u32>, settings: &Mutex<Settings>, queue: &Mu
 }
 
 pub use platform::devices;
+#[cfg(windows)]
+pub use platform::processes;
 
 #[cfg(windows)]
 mod platform {
@@ -403,32 +405,36 @@ mod platform {
         PER_PROCESS.load(Ordering::Relaxed)
     }
 
-    /// Hauptprozess von Discord: der, dessen Elternprozess nicht selbst Discord ist.
-    pub fn discord() -> Option<u32> {
+    /// Alle laufenden Programme: Nummer, Nummer des Elternprozesses, Dateiname.
+    pub fn processes() -> Vec<(u32, u32, String)> {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
         };
-        let mut found: Vec<(u32, u32)> = Vec::new();
+        let mut found = Vec::new();
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snapshot == INVALID_HANDLE_VALUE {
-                return None;
+                return found;
             }
             let mut entry: PROCESSENTRY32W = std::mem::zeroed();
             entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
             let mut more = Process32FirstW(snapshot, &mut entry);
             while more != 0 {
                 let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
-                let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase();
-                if ["discord.exe", "discordptb.exe", "discordcanary.exe"].contains(&name.as_str()) {
-                    found.push((entry.th32ProcessID, entry.th32ParentProcessID));
-                }
+                found.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..end])));
                 more = Process32NextW(snapshot, &mut entry);
             }
             CloseHandle(snapshot);
         }
-        found.iter().find(|(_, parent)| !found.iter().any(|(pid, _)| pid == parent)).map(|(pid, _)| *pid)
+        found
+    }
+
+    /// Hauptprozess von Discord: der, dessen Elternprozess nicht selbst Discord ist.
+    pub fn discord() -> Option<u32> {
+        let names = ["discord.exe", "discordptb.exe", "discordcanary.exe"];
+        let found: Vec<_> = processes().into_iter().filter(|(_, _, name)| names.contains(&name.to_lowercase().as_str())).collect();
+        found.iter().find(|(_, parent, _)| !found.iter().any(|(pid, _, _)| pid == parent)).map(|(pid, _, _)| *pid)
     }
 
     /// Namen der Ausgabe- und Aufnahmegeräte.
