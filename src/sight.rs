@@ -458,7 +458,8 @@ impl Check {
             // Stimmt das Bild, steht das Spiel einfach still. Ebenso, wenn sich auf dem Bildschirm nichts mehr tut: Dann ist die
             // Aufnahme nur nicht bis zum letzten Bild fertig.
             let calm = alike > 0.9 || !black && !self.screen.is_empty() && since <= FEW;
-            let proof = if black { different(&screen, &self.recorded) > MANY } else { since > MANY || alike < 0.5 && since > FEW };
+            // Weicht nur ein Teil ab, liegt dort bloß ein Video oder Discord vor dem Spiel.
+            let proof = different(&screen, &self.recorded) > MANY && (black || since > MANY || alike < 0.5 && since > FEW);
             self.screen = screen;
             if calm {
                 self.proofs = 0;
@@ -508,14 +509,16 @@ fn resemble(a: &[u8], b: &[u8]) -> f64 {
 }
 
 /// Sieht sich einen Clip an, bevor er gespeichert wird. Der erste Abschnitt ist der Kopf, jeder weitere beginnt mit einem Keyframe.
-pub fn judge(ts: &[Chunk]) -> io::Result<Content> {
+/// `stuck` prüft, ob die Aufnahme gerade hängt.
+pub fn judge(ts: &[Chunk], stuck: impl Fn() -> bool) -> io::Result<Content> {
     let len = ts.len();
     let show = |at: &[usize]| thumbs(&ts.iter().take(1).map(|header| &header[..]).chain(at.iter().map(|at| first_picture(&ts[*at]))).collect::<Vec<_>>());
+    // Bewegt sich am Ende etwas, und so ist es fast immer, ist nach zwei Bildern alles klar. Ebenso, wenn nur das Spiel still steht.
     let mut at: Vec<usize> = (len.saturating_sub(2).max(1)..len).collect();
-    // Bewegt sich am Ende etwas, und so ist es fast immer, ist nach zwei Bildern alles klar.
-    if let [before, last] = &show(&at)?[..]
-        && !same(before, last)
-    {
+    let end = show(&at)?;
+    let Some(last) = end.last() else { return Ok(Content::Fine) };
+    let dark = black(last);
+    if !same(&end[0], last) || !dark && !stuck() {
         return Ok(Content::Fine);
     }
     // Sonst über die ganze Länge verteilt und zum Ende hin dichter: Hing es dort, fehlt dem Clip höchstens noch einmal so viel.
@@ -523,24 +526,23 @@ pub fn judge(ts: &[Chunk]) -> io::Result<Content> {
     at.sort_unstable();
     at.dedup();
     let pictures = show(&at)?;
-    let Some(last) = pictures.last() else { return Ok(Content::Fine) };
     if pictures.iter().all(|picture| black(picture)) {
         return Ok(Content::Black);
     }
-    let still = pictures.iter().rev().take_while(|picture| same(picture, last)).count();
-    // Fehlt ein Bild, ist nicht klar, welches zu welchem Abschnitt gehört.
-    if still < 2 || pictures.len() != at.len() {
+    // Ein dunkles Ende kann zum Spiel gehören. Und fehlt ein Bild, ist nicht klar, welches zu welchem Abschnitt gehört.
+    if dark && !stuck() || pictures.len() != at.len() {
         return Ok(Content::Fine);
     }
-    Ok(Content::Still { from: if still == at.len() { 1 } else { at[at.len() - still - 1] + 1 } })
+    let still = pictures.iter().rev().take_while(|picture| same(picture, last)).count();
+    Ok(Content::Stuck { from: if still == at.len() { 1 } else { at[at.len() - still - 1] + 1 } })
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Content {
     Fine,
     Black,
-    /// Ab diesem Abschnitt bis zum Ende dasselbe Bild. Davor war noch ein anderes zu sehen.
-    Still { from: usize },
+    /// Ab diesem Abschnitt bis zum Ende hing die Aufnahme.
+    Stuck { from: usize },
 }
 
 /// Das neueste Bild in `ts`.
@@ -763,6 +765,10 @@ mod tests {
         let over = |i: u64| scene(7).iter().enumerate().map(|(at, v)| if at % 64 < 27 && at < 64 * 20 { scene(i)[at] } else { *v }).collect::<Vec<u8>>();
         let mut check = Check::default();
         assert!((0..20).all(|i| check.look(scene(7), || Some(over(i))) != Look::Wrong));
+        // Ein Ladebildschirm ohne Umrisse, und davor wechselt in Discord, wer spricht.
+        let names = |i: usize| { let mut gray = vec![90; 64 * 36]; gray[i % 9 * 60..i % 9 * 60 + 60].fill(200); gray };
+        let mut check = Check::default();
+        assert!((0..20).all(|i| check.look(vec![90; 64 * 36], || Some(names(i))) != Look::Wrong));
     }
 
     #[test]
@@ -781,23 +787,28 @@ mod tests {
 
     #[test]
     fn judges_a_clip_before_saving_it() {
-        let clip = |source: &str| {
+        let clip = |source: &str, stuck: bool| {
             let args = "-c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 5 -bf 0 -f mpegts -".split(' ');
             let stream = Command::new("ffmpeg").args("-loglevel error -f lavfi -i".split(' ')).arg(source).args(args).output().unwrap().stdout;
             let mut ring = Ring::new(Duration::from_secs(60));
             stream.as_chunks::<PACKET>().0.iter().for_each(|p| { ring.push(p); });
             let ts = ring.snapshot(Duration::from_secs(60)).unwrap();
-            (judge(&ts).unwrap(), newest(&ts).unwrap()[0])
+            (judge(&ts, || stuck).unwrap(), newest(&ts).unwrap()[0])
         };
-        assert_eq!(clip("color=black:s=640x360:r=5:d=20").0, Content::Black);
-        assert_eq!(clip("color=gray:s=640x360:r=5:d=20").0, Content::Still { from: 1 });
-        assert_eq!(clip("testsrc2=s=640x360:r=5:d=20").0, Content::Fine);
+        assert_eq!(clip("color=black:s=640x360:r=5:d=20", false).0, Content::Black);
+        // Steht das Spiel selbst still, ist alles in Ordnung.
+        assert_eq!(clip("color=gray:s=640x360:r=5:d=20", false).0, Content::Fine);
+        assert_eq!(clip("color=gray:s=640x360:r=5:d=20", true).0, Content::Stuck { from: 1 });
+        assert_eq!(clip("testsrc2=s=640x360:r=5:d=20", true).0, Content::Fine);
         // Nach 12 von 20 Sekunden hängt das Bild. Mehr als die ersten zwölf Abschnitte darf nicht übrig bleiben.
-        let (seen, _) = clip("testsrc2=s=640x360:r=5:d=12,tpad=stop_duration=8:stop_mode=clone");
-        assert!(matches!(seen, Content::Still { from: 9..=13 }), "{seen:?}");
+        let (seen, _) = clip("testsrc2=s=640x360:r=5:d=12,tpad=stop_duration=8:stop_mode=clone", true);
+        assert!(matches!(seen, Content::Stuck { from: 9..=13 }), "{seen:?}");
+        // Zuletzt schwarz, obwohl das Spiel zu sehen ist.
+        let (seen, _) = clip("testsrc2=s=640x360:r=5:d=12,tpad=stop_duration=8:color=black", true);
+        assert!(matches!(seen, Content::Stuck { from: 9..=13 }), "{seen:?}");
         // Zuletzt hell: Der Clip ist in Ordnung, und es zählt das neueste Bild.
-        let (seen, newest) = clip("color=black:s=640x360:r=5:d=18,tpad=stop_duration=2:color=white");
-        assert!(matches!(seen, Content::Still { from: 2.. }), "{seen:?}");
+        let (seen, newest) = clip("color=black:s=640x360:r=5:d=18,tpad=stop_duration=2:color=white", false);
+        assert_eq!(seen, Content::Fine);
         assert!(newest > 200, "{newest}");
     }
 

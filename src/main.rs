@@ -437,42 +437,28 @@ fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
     });
 }
 
-/// Was mit dem Bild in einem Ausschnitt nicht stimmt.
-enum Flaw {
-    Black,
-    /// Ab diesem Abschnitt hing die Aufnahme, während das Spiel weiterlief.
-    Stuck { from: usize },
-    /// Es steht die ganze Zeit, auf dem Bildschirm aber auch.
-    Still,
-}
-
-fn flaw(app: &App, ts: &[ring::Chunk], game: Option<&str>) -> Option<Flaw> {
-    game?;
-    match sight::judge(ts) {
-        Ok(Content::Black) => Some(Flaw::Black),
-        Ok(Content::Still { from }) if app.recorder.stuck() => Some(Flaw::Stuck { from }),
-        // Bei sehr kurzen Clips ist das nichts Besonderes.
-        Ok(Content::Still { from: 1 }) if ts.len() > 5 => Some(Flaw::Still),
-        Ok(_) => None,
-        Err(e) => {
-            capture::log(&format!("Bild nicht geprüft: {e}"));
-            None
-        }
+/// Was ein Ausschnitt wirklich vom Spiel zeigt.
+fn judge(app: &App, ts: &[ring::Chunk], game: Option<&str>) -> Content {
+    if game.is_none() {
+        return Content::Fine;
     }
+    sight::judge(ts, || app.recorder.stuck()).unwrap_or_else(|e| {
+        capture::log(&format!("Bild nicht geprüft: {e}"));
+        Content::Fine
+    })
 }
 
 /// Lässt von `ts` nur übrig, was wirklich das Spiel zeigt. Der Fehler sagt, was hilft, die Anmerkung gehört zur Meldung.
 fn check_picture(app: &App, ts: &mut Vec<ring::Chunk>, game: Option<&str>) -> Outcome<Option<&'static str>> {
     let name = game.unwrap_or_default();
-    match flaw(app, ts, game) {
-        None => Ok(None),
-        Some(Flaw::Still) => Ok(Some(t("Das Bild steht darin die ganze Zeit still", "The picture stands still the whole time"))),
-        Some(Flaw::Stuck { from: from @ 4.. }) => {
+    match judge(app, ts, game) {
+        Content::Fine => Ok(None),
+        Content::Stuck { from: from @ 4.. } => {
             ts.truncate(from);
             Ok(Some(t("Das Ende fehlt, dort hing das Bild", "The end is missing, the picture was stuck there")))
         }
-        Some(Flaw::Stuck { .. }) => Err(say!("Nichts gespeichert, das Bild von {name} hing. Versuch es gleich noch einmal.", "Nothing saved, the picture of {name} was stuck. Try again in a moment.")),
-        Some(Flaw::Black) => Err(say!(
+        Content::Stuck { .. } => Err(say!("Nichts gespeichert, das Bild von {name} hing. Versuch es gleich noch einmal.", "Nothing saved, the picture of {name} was stuck. Try again in a moment.")),
+        Content::Black => Err(say!(
             "Nichts gespeichert, das Bild von {name} ist schwarz. Stell im Spiel „Randlos“ ein (Borderless).",
             "Nothing saved, the picture of {name} is black. Set the game to borderless."
         )),
@@ -556,9 +542,9 @@ fn store_tape(handle: &AppHandle, mut tape: FinishedTape) {
     if let Ok((ts, game)) = end
         && game == tape.game
     {
-        match (flaw(&app, &ts, game.as_deref()), tape.picture) {
-            (Some(Flaw::Black | Flaw::Stuck { from: ..4 }), Picture::Unchecked) if whole => tape.picture = Picture::Wrong,
-            (Some(Flaw::Black), Picture::Unchecked) | (Some(Flaw::Stuck { .. }), _) => tape.picture = Picture::Stuck,
+        match (judge(&app, &ts, game.as_deref()), tape.picture) {
+            (Content::Black | Content::Stuck { from: ..4 }, Picture::Unchecked) if whole => tape.picture = Picture::Wrong,
+            (Content::Black, Picture::Unchecked) | (Content::Stuck { .. }, _) => tape.picture = Picture::Stuck,
             _ => {}
         }
     }
