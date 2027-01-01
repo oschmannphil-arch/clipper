@@ -4,7 +4,7 @@ permissions: {}
 jobs:
   ziehen:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache/restore@v6
