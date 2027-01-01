@@ -2,11 +2,11 @@
 export default [
   { version: "1.5.1", changes: [
     "clipper bleibt in der Taskleiste, wenn es minimiert wird. Bisher verschwand es ganz, auch wenn Windows das Fenster selbst minimiert hat, und sah wie geschlossen aus. Arbeitsspeicher spart es dabei weiter.",
-    "Overwatch und andere Spiele aus Battle.net erkennt clipper jetzt auch im Fenstermodus.",
+    "Overwatch erkennt clipper jetzt immer, auch im Fenstermodus und egal wo es installiert ist. Andere Spiele aus Battle.net, die bisher nur im Vollbild gingen, klappen meist auch im Fenster.",
     "Im Protokoll steht, welches Spiel erkannt wurde und ob Kills gefunden wurden.",
   ], en: [
     "clipper stays in the taskbar when it is minimized. Until now it disappeared completely, even when Windows itself minimized the window, and looked as if it had closed. It still saves memory while minimized.",
-    "clipper now also recognises Overwatch and other Battle.net games in windowed mode.",
+    "clipper now always recognises Overwatch, also in windowed mode and wherever it is installed. Other Battle.net games that only worked in fullscreen mostly work in a window too.",
     "The log says which game was recognised and whether kills were found.",
   ] },
   { version: "1.5.0", changes: [

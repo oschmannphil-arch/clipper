@@ -62,6 +62,10 @@ pub fn detect(exe: &str, title: &str, fullscreen: bool, own: &[String]) -> Optio
     if path.contains("\\roblox\\versions\\") {
         return Some("Roblox".into());
     }
+    // Egal wo es liegt und ob es im Fenster läuft: Für die Kills muss es sicher erkannt sein.
+    if lower.starts_with("overwatch") {
+        return Some("Overwatch".into());
+    }
     match folder {
         Some(folder) => Some(folder.to_string()),
         // Battle.net legt Spiele direkt unter „Programme“ ab, mit diesem Ordner darin.
@@ -89,7 +93,8 @@ mod tests {
         assert_eq!(d(r"C:\Program Files (x86)\Overwatch\_retail_\Overwatch.exe", "", false), name("Overwatch"));
         assert_eq!(d(r"C:\Program Files (x86)\Overwatch\Overwatch Launcher.exe", "", false), None);
         // Nur der Dateiname, weil Windows den Pfad nicht verrät.
-        assert_eq!(d("Overwatch.exe", "", true), name("Overwatch"));
+        assert_eq!(d("Overwatch.exe", "", false), name("Overwatch"));
+        assert_eq!(d(r"C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe", "", false), name("Wow"));
         assert_eq!(d(r"C:\Program Files\Google\Chrome\chrome.exe", "", true), None);
         assert_eq!(d(r"C:\Tools\meinspiel.exe", "", false), name("meinspiel"));
         assert_eq!(d("", "", true), name(""));
