@@ -1,4 +1,5 @@
 //! Hält die Aufnahme am Laufen: wählt das Ziel, startet bei Änderungen neu und füllt den Puffer.
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use crate::moments::Report;
 use crate::ring::{Chunk, PACKET, Ring, is_video, starts_keyframe, starts_picture};
 use crate::settings::{Encoder, Settings, Source};
 use crate::sight::{self, Look};
-use crate::sources::{self, Grab, Target, Watcher};
+use crate::sources::{self, Grab, Rect, Target, Watcher};
 use crate::text::{say, t};
 
 #[derive(Clone, Serialize)]
@@ -37,8 +38,9 @@ pub enum Status {
 struct Tape {
     path: PathBuf,
     file: Option<BufWriter<File>>,
-    /// Angefangenes Bild. In die Datei kommen nur vollständige.
-    pending: Vec<u8>,
+    /// Die letzte Sekunde, ein Stück pro Bild. Schiebt sich etwas vor das Spiel, fällt es erst nach einem Moment auf, und was
+    /// einmal in der Datei steht, geht nicht mehr weg.
+    pending: VecDeque<(Instant, Vec<u8>)>,
     started: Instant,
     game: Option<String>,
     marks: Vec<f64>,
@@ -88,6 +90,8 @@ pub struct Recorder {
     pub rate: AtomicU32,
     paused: AtomicBool,
     target: Mutex<Option<Target>>,
+    /// Wo das gerade liegt. Verschieben startet die Aufnahme nicht neu, `target` weiß davon also nichts.
+    place: Mutex<Rect>,
     /// Zählt hoch, sobald die laufende Aufnahme nicht mehr zu Ziel oder Einstellungen passt.
     epoch: AtomicU64,
     child: Mutex<Option<Child>>,
@@ -124,6 +128,7 @@ impl Recorder {
             tape: Mutex::new(None),
             blocked: Mutex::new(None),
             hidden: Mutex::new(Vec::new()),
+            place: Mutex::default(),
             covered: AtomicBool::new(false),
             filled: Mutex::new(None),
             blank: AtomicBool::new(false),
@@ -189,13 +194,16 @@ impl Recorder {
         if let Some(reason) = self.blank() {
             return Err(reason);
         }
-        self.live()?;
+        // Liegt nur clipper selbst davor, beginnt sie, sobald das Spiel wieder zu sehen ist.
+        if !self.covered.load(Ordering::Relaxed) {
+            self.live()?;
+        }
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join(format!("{}{TAPE_SUFFIX}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")));
         let game = self.game();
         let mut tape = self.tape.lock().unwrap();
         if tape.is_none() {
-            *tape = Some(Tape { path, file: None, pending: Vec::new(), started: Instant::now(), game, marks: Vec::new(), picture: Picture::default() });
+            *tape = Some(Tape { path, file: None, pending: VecDeque::new(), started: Instant::now(), game, marks: Vec::new(), picture: Picture::default() });
         }
         Ok(())
     }
@@ -211,7 +219,9 @@ impl Recorder {
 
     pub fn stop_tape(&self) -> Option<FinishedTape> {
         let mut tape = self.tape.lock().unwrap().take()?;
-        if let Err(e) = tape.file.as_mut()?.flush() {
+        let file = tape.file.as_mut()?;
+        tape.pending.pop_back(); // noch nicht fertig
+        if let Err(e) = tape.pending.iter().try_for_each(|(_, picture)| file.write_all(picture)).and_then(|()| file.flush()) {
             capture::log(&format!("Aufnahme: {e}"));
         }
         Some(FinishedTape { path: tape.path, game: tape.game, seconds: tape.started.elapsed().as_secs(), marks: tape.marks, picture: tape.picture })
@@ -251,16 +261,18 @@ impl Recorder {
                 (s.source.clone(), s.games.clone())
             };
             let now = watcher.resolve(&source, &games, &self.hidden.lock().unwrap().clone());
-            self.covered.store(now.as_ref().is_some_and(sources::covered), Ordering::Relaxed);
             // Nur übernehmen, was zweimal hintereinander gilt: Beim Start wechseln Spiele oft kurz Fenster
             // und Größe. Und eine laufende Aufnahme soll kein Fensterwechsel zerteilen.
             let stable = before == now;
             before = now.clone();
+            let over = now.as_ref().is_some_and(sources::covered);
             // Eigene Funktion, damit die Sperre vor der Pause weg ist. Wer das Ziel wissen will, hielt sonst
             // so lange den Puffer an, und der Aufnahme fehlten Bilder.
             if stable && self.retarget(now) {
                 self.interrupt();
             }
+            let left = self.target.lock().unwrap().as_ref().is_some_and(|old| sources::left(old, before.as_ref()));
+            self.covered.store(over || left, Ordering::Relaxed);
             self.fit_buffer();
             std::thread::sleep(Duration::from_millis(700));
         }
@@ -271,6 +283,11 @@ impl Recorder {
         // Vorher fragen: Beim Schreiben auf eine langsame Festplatte wartet das, und auf `target` warten die Tasten.
         let taping = self.taping_seconds().is_some();
         let mut target = self.target.lock().unwrap();
+        if let (Some(old), Some(new)) = (&*target, &now)
+            && old.grab == new.grab
+        {
+            *self.place.lock().unwrap() = new.rect;
+        }
         let game = |target: &Option<Target>| target.as_ref().and_then(|t| t.game.clone());
         let same_picture = game(&target) == game(&now) || {
             let settings = self.settings.lock().unwrap();
@@ -290,6 +307,9 @@ impl Recorder {
         let gone = now.as_ref().is_none_or(|new| new.grab == Grab::Exclusive || play.is_some_and(|old| old != (&new.grab, new.pid)));
         let restart = !taping || gone;
         if restart {
+            if let Some(new) = &now {
+                *self.place.lock().unwrap() = new.rect;
+            }
             *target = now;
         }
         restart
@@ -352,7 +372,7 @@ impl Recorder {
         if let Some(reason) = self.blank() {
             return Err(reason);
         }
-        let broken = matches!(*self.status.lock().unwrap(), Status::Failed { .. } | Status::NoFfmpeg);
+        let broken = matches!(*self.status.lock().unwrap(), Status::Starting | Status::Failed { .. } | Status::NoFfmpeg);
         let now = self.game();
         let game = self.filled.lock().unwrap().clone();
         let ring = self.ring.lock().unwrap();
@@ -375,10 +395,17 @@ impl Recorder {
         live.then_some(()).ok_or_else(|| t("Gerade wird nichts aufgenommen.", "Nothing is being recorded right now.").into())
     }
 
-    fn look(&self, check: &mut sight::Check, target: &Target) -> Option<Look> {
+    fn look(&self, check: &mut sight::Check) -> Option<Look> {
         let ts = self.ring.lock().unwrap().snapshot(Duration::from_secs(1)).unwrap_or_default();
         match sight::newest(&ts) {
-            Ok(recorded) => Some(check.look(recorded, || capture::glance(target.rect))),
+            Ok(recorded) => {
+                let place = *self.place.lock().unwrap();
+                let look = check.look(recorded, || sources::glance(place, 64, 36));
+                if matches!(look, Look::Unclear | Look::Wrong) {
+                    capture::log(&format!("Bild steht: {check}"));
+                }
+                Some(look)
+            }
             Err(e) => {
                 capture::log(&format!("Bild nicht geprüft: {e}"));
                 None
@@ -396,7 +423,7 @@ impl Recorder {
             if self.live().is_err() || !sources::in_front(&target) {
                 return false;
             }
-            match self.look(&mut check, &target) {
+            match self.look(&mut check) {
                 Some(Look::Wrong) => return true,
                 Some(Look::Unclear) => {}
                 _ => return false,
@@ -407,9 +434,11 @@ impl Recorder {
 
     /// Nimmt das Spiel ab jetzt auf dem nächsten Weg auf: vom Bildschirm statt aus seinem Fenster. `false`, wenn es keinen mehr gibt.
     fn next_way(&self, target: &Target) -> bool {
-        let (Some(pid), Some(screen)) = (target.pid, sources::screen_behind(target)) else { return false };
+        let placed = Target { rect: *self.place.lock().unwrap(), ..target.clone() };
+        let (Some(pid), Some(screen)) = (target.pid, sources::screen_behind(&placed)) else { return false };
         capture::log(&format!("{}: ab jetzt {:?}", target.game.as_deref().unwrap_or_default(), screen.grab));
         self.hidden.lock().unwrap().push(pid);
+        *self.place.lock().unwrap() = screen.rect;
         self.target.lock().unwrap().replace(screen);
         self.interrupt();
         true
@@ -418,8 +447,10 @@ impl Recorder {
     /// Im Bild fehlt das Spiel. Nimmt es anders auf oder sagt, was hilft. `true` heißt, es geht anders weiter.
     fn lost(&self, target: &Target, game: &str) -> bool {
         if let Some(tape) = self.tape.lock().unwrap().as_mut() {
-            // shortcut: Begann sie erst nach dem letzten guten Blick, gehen bis zu zwölf gute Sekunden verloren.
-            tape.picture = if tape.picture == Picture::Good { Picture::Stuck } else { Picture::Wrong };
+            // Zwischen zwei Blicken liegen höchstens zwölf Sekunden. War bei einer längeren noch keiner gut, lag das Spiel
+            // meist nur im Hintergrund, und sie kann trotzdem etwas zeigen.
+            let short = tape.started.elapsed() < Duration::from_secs(30);
+            tape.picture = if tape.picture == Picture::Unchecked && short { Picture::Wrong } else { Picture::Stuck };
         }
         let switched = self.next_way(target);
         self.ring.lock().unwrap().clear();
@@ -464,10 +495,12 @@ impl Recorder {
                 (check, pause) = (sight::Check::default(), 3);
                 continue;
             }
-            let Some(look) = self.look(&mut check, target) else { return };
+            let Some(look) = self.look(&mut check) else { return };
             match look {
                 Look::Moves => {
-                    self.blank.store(false, Ordering::Relaxed);
+                    if self.blank.swap(false, Ordering::Relaxed) {
+                        self.ring.lock().unwrap().begin(); // davor ist nichts Brauchbares
+                    }
                     self.blocked.lock().unwrap().take_if(|blocked| blocked.game == game);
                     if let Some(tape) = self.tape.lock().unwrap().as_mut() {
                         tape.picture = Picture::Good;
@@ -493,7 +526,7 @@ impl Recorder {
     pub fn run(&self) {
         let mut known = Vec::new();
         let mut wish = None;
-        let mut failed = None;
+        let mut misses = 0;
         loop {
             if self.paused() {
                 self.ring.lock().unwrap().clear();
@@ -525,7 +558,7 @@ impl Recorder {
             }
             match capture::detect(&settings, &target, &mut known, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
                 Ok(video) => {
-                    failed = None;
+                    misses = 0;
                     capture::log(&format!("Nimmt auf: {:?} {:?} mit {}", target.grab, target.rect, video.label));
                     let result = std::thread::scope(|scope| {
                         let (_running, stopped) = channel();
@@ -552,13 +585,17 @@ impl Recorder {
                     self.wait(epoch, Duration::from_secs(5));
                 }
                 // Während der Suche hat sich etwas geändert, also mit dem neuen Stand von vorn.
-                Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => {}
-                // Beim Laden eines Spiels ist der PC oft so beschäftigt, dass es erst beim zweiten Mal klappt.
-                Err(DetectError::NothingWorks) if target.pid.is_some() && failed.replace(target.pid) != Some(target.pid) => {}
-                Err(DetectError::NothingWorks) if self.next_way(&target) => {}
+                Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => misses = 0,
                 Err(DetectError::NothingWorks) => {
+                    // Beim Laden eines Spiels ist der PC oft so beschäftigt, dass es nicht gleich klappt. Und am Sperrbildschirm
+                    // geht gar nichts, das liegt nicht am Spiel. Der Bildschirm selbst hat keinen besseren Ersatz als sich.
+                    misses += 1;
+                    if misses > 2 && matches!(target.grab, Grab::Window { .. }) && sources::in_front(&target) && self.next_way(&target) {
+                        misses = 0;
+                        continue;
+                    }
                     self.set(Status::Failed { message: t("Der Bildschirm lässt sich gerade nicht aufnehmen.", "The screen can't be recorded right now.").into() });
-                    self.wait(epoch, Duration::from_secs(5));
+                    self.wait(epoch, Duration::from_secs(if misses > 2 { 5 } else { 1 }));
                 }
             }
         }
@@ -599,9 +636,13 @@ impl Recorder {
                 let covered = self.covered.load(Ordering::Relaxed);
                 if covered && dropped.is_none() {
                     dropped = Some(Instant::now());
-                    // So lange dauert es höchstens, bis es auffällt.
-                    self.ring.lock().unwrap().forget(Duration::from_secs(1));
+                    self.ring.lock().unwrap().forget(NOTICED);
+                    if let Some(tape) = self.tape.lock().unwrap().as_mut() {
+                        tape.pending.clear();
+                    }
                     self.set(Status::Waiting);
+                    // Dauert es länger, beginnt der Puffer neu. Ein Auto-Clip muss vorher fertig sein.
+                    let _ = self.reports.send(Report::Over(Instant::now()));
                 } else if !covered && starts_keyframe(packet) && let Some(since) = dropped.take() {
                     if since.elapsed() > GAP {
                         self.ring.lock().unwrap().begin();
@@ -633,8 +674,16 @@ impl Recorder {
         let Some(tape) = slot.as_mut() else { return };
         let result = match &mut tape.file {
             Some(file) => {
-                let result = if whole { file.write_all(&std::mem::take(&mut tape.pending)) } else { Ok(()) };
-                tape.pending.extend(packet);
+                let mut result = Ok(());
+                if whole {
+                    while result.is_ok() && tape.pending.front().is_some_and(|(at, _)| at.elapsed() > NOTICED) {
+                        result = tape.pending.pop_front().map_or(Ok(()), |(_, picture)| file.write_all(&picture));
+                    }
+                    tape.pending.push_back((Instant::now(), Vec::new()));
+                }
+                if let Some((_, picture)) = tape.pending.back_mut() {
+                    picture.extend_from_slice(packet);
+                }
                 result
             }
             None if keyframe => {
@@ -643,7 +692,7 @@ impl Recorder {
                 tape.marks.fill(0.0);
                 File::create(&tape.path).and_then(|file| {
                     let file = tape.file.insert(BufWriter::new(file));
-                    tape.pending = packet.to_vec();
+                    tape.pending = VecDeque::from([(Instant::now(), packet.to_vec())]);
                     file.write_all(header)
                 })
             }
@@ -662,6 +711,9 @@ impl Recorder {
 
 /// Liegt länger etwas vor dem Spiel, beginnt der Puffer danach neu. Sonst bestünde ein Clip vor allem aus einem Standbild.
 const GAP: Duration = Duration::from_secs(5);
+
+/// So lange dauert es höchstens, bis auffällt, dass etwas vor dem Spiel liegt.
+const NOTICED: Duration = Duration::from_secs(1);
 
 /// Rohdatei einer laufenden Aufnahme. Nach einem Absturz lassen sich solche Dateien noch retten.
 pub const TAPE_SUFFIX: &str = ".aufnahme.ts";
@@ -687,11 +739,11 @@ mod tests {
     }
 
     fn game(grab: Grab, pid: u32, name: &str) -> Target {
-        Target { grab, rect: crate::sources::Rect { x: 0, y: 0, w: 1920, h: 1080 }, pid: Some(pid), game: Some(name.into()) }
+        Target { grab, rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, pid: Some(pid), game: Some(name.into()) }
     }
 
     fn tape(recorder: &Recorder, picture: Picture) {
-        let (path, file, pending, marks) = (PathBuf::new(), None, Vec::new(), Vec::new());
+        let (path, file, pending, marks) = (PathBuf::new(), None, VecDeque::new(), Vec::new());
         *recorder.tape.lock().unwrap() = Some(Tape { path, file, pending, started: Instant::now(), game: recorder.game(), marks, picture });
     }
 
@@ -705,6 +757,33 @@ mod tests {
         assert!(recorder.retarget(Some(Target { pid: None, game: None, ..game(screen(), 7, "") })));
         // Der Desktop selbst läuft weiter, wenn sich ein Spiel öffnet.
         assert!(!recorder.retarget(Some(game(Grab::Window { handle: 2 }, 8, "Spiel"))));
+    }
+
+    #[test]
+    fn a_moved_window_keeps_recording_and_is_checked_where_it_is() {
+        let recorder = Recorder::new(Settings::default(), std::sync::mpsc::channel().0, |_| {});
+        let window = game(Grab::Window { handle: 2 }, 8, "Spiel");
+        recorder.retarget(Some(window.clone()));
+        let moved = Rect { x: 1920, ..window.rect };
+        assert!(!recorder.retarget(Some(Target { rect: moved, ..window })));
+        assert_eq!(*recorder.place.lock().unwrap(), moved);
+    }
+
+    #[test]
+    fn a_recording_holds_back_its_last_second() {
+        let recorder = Recorder::new(Settings::default(), std::sync::mpsc::channel().0, |_| {});
+        tape(&recorder, Picture::Good);
+        let path = std::env::temp_dir().join(format!("clipper-rest-{}", std::process::id()));
+        recorder.tape.lock().unwrap().as_mut().unwrap().path = path.clone();
+        for (tag, keyframe) in [(1, true), (2, false), (3, false)] {
+            recorder.write_tape(&[tag; PACKET], true, keyframe, b"Kopf");
+        }
+        // Noch steht nur der Kopf fest, denn vielleicht liegt schon etwas vor dem Spiel.
+        assert_eq!(recorder.tape.lock().unwrap().as_ref().unwrap().pending.len(), 3);
+        recorder.stop_tape();
+        let (written, expected) = (std::fs::read(&path).unwrap(), [b"Kopf".as_slice(), &[1; PACKET], &[2; PACKET]].concat());
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(written, expected); // das dritte Bild war noch unterwegs
     }
 
     #[test]
@@ -746,7 +825,7 @@ mod tests {
         let recorder = Recorder::new(Settings::default(), std::sync::mpsc::channel().0, |_| {});
         assert_eq!(recorder.mark(Instant::now()), None);
         let path = std::env::temp_dir().join(format!("clipper-marker-{}", std::process::id()));
-        let (file, pending, marks, picture) = (None, Vec::new(), Vec::new(), Picture::Good);
+        let (file, pending, marks, picture) = (None, VecDeque::new(), Vec::new(), Picture::Good);
         *recorder.tape.lock().unwrap() = Some(Tape { path: path.clone(), file, pending, started: Instant::now(), game: recorder.game(), marks, picture });
         let later = |seconds| Instant::now() + Duration::from_secs(seconds);
         assert_eq!(recorder.mark(later(9)), Some(1)); // Die Datei beginnt erst mit dem nächsten ganzen Bild

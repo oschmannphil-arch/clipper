@@ -184,8 +184,9 @@ impl Ring {
         let closed = self.gops.range(first..self.gops.len() - 1).map(|(_, data)| data.clone());
         // Das letzte Bild kommt gerade erst an und wäre abgeschnitten.
         let end = if self.complete == 0 && first == self.gops.len() - 1 { open.len() } else { self.complete };
-        let open = Chunk::new(open[..end].to_vec());
-        Some(std::iter::once(Chunk::new(self.header())).chain(closed).chain([open]).collect())
+        // Direkt nach einem Keyframe ist noch nichts fertig.
+        let open = (end > 0).then(|| Chunk::new(open[..end].to_vec()));
+        Some(std::iter::once(Chunk::new(self.header())).chain(closed).chain(open).collect())
     }
 }
 
@@ -230,6 +231,8 @@ mod tests {
         assert_eq!(ring.buffered(), Duration::from_secs(3));
         // Der letzte Keyframe ist noch unterwegs und fehlt deshalb.
         assert_eq!(tags(&ring, 600), [1, 2, 16, 56, 17, 57, 18, 58]);
+        // Auch kein leerer Abschnitt, sonst fehlt der Prüfung das neueste Bild.
+        assert_eq!(ring.snapshot(Duration::from_secs(600)).unwrap().len(), 4);
         ring.push(&packet(PID_VIDEO, false, t0 + 9.5, 30));
         assert_eq!(tags(&ring, 600), [1, 2, 16, 56, 17, 57, 18, 58, 19, 59]);
         assert_eq!(tags(&ring, 1), [1, 2, 18, 58, 19, 59]);

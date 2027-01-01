@@ -396,7 +396,9 @@ fn track_names() -> [&'static str; 4] {
 
 /// Verpackt einen TS-Strom als MP4, das Bild wird nie neu kodiert.
 fn remux(input: &OsStr, sound: Sound, out: &Path) -> std::process::Command {
-    let mut cmd = ffmpeg("-y -f mpegts -i");
+    // Liegt länger etwas vor dem Spiel, fehlt das Bild so lange. Ohne die Grenze hielte ffmpeg das ab zehn Sekunden für einen
+    // Fehler in den Zeitstempeln, und der Ton läge danach daneben.
+    let mut cmd = ffmpeg("-y -dts_delta_threshold 100000 -f mpegts -i");
     cmd.arg(input).args(["-c", "copy", "-movflags", "+faststart"]);
     cmd.args(match sound {
         Sound::All => "-map 0",
@@ -470,6 +472,7 @@ pub fn write_screenshot(ts: &[Chunk], out: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ring::{PACKET, is_video, starts_picture};
     use std::time::{Duration, SystemTime};
 
     struct Temp(PathBuf);
@@ -491,6 +494,27 @@ mod tests {
             file.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
             id
         }
+    }
+
+    /// Dreizehn Sekunden lang lag etwas vor dem Spiel: Das Bild fehlt so lange, der Ton lief weiter.
+    #[test]
+    fn sound_stays_in_sync_after_a_long_gap() {
+        let args = "-loglevel error -f lavfi -i testsrc2=s=64x64:r=5:d=25 -f lavfi -i sine=d=25 -map 0 -map 1 -map 1 -map 1 -map 1 \
+            -c:v libx264 -preset ultrafast -g 5 -bf 0 -c:a aac -f mpegts -";
+        let stream = std::process::Command::new("ffmpeg").args(args.split_whitespace()).output().unwrap().stdout;
+        let mut pictures = 0;
+        let gap = |packet: &&[u8; PACKET]| {
+            pictures += u32::from(starts_picture(packet));
+            !(is_video(packet) && (31..=95).contains(&pictures))
+        };
+        let rest: Vec<u8> = stream.as_chunks::<PACKET>().0.iter().filter(gap).flatten().copied().collect();
+        let out = std::env::temp_dir().join(format!("clipper-luecke-{}.mp4", std::process::id()));
+        write_clip(&[rest.into()], Sound::All, &out).unwrap();
+        let last = "-v error -select_streams v -show_entries packet=pts_time -of csv=p=0";
+        let times = std::process::Command::new("ffprobe").args(last.split(' ')).arg(&out).output().unwrap().stdout;
+        std::fs::remove_file(&out).unwrap();
+        let end: f64 = String::from_utf8(times).unwrap().split_whitespace().last().unwrap().trim_end_matches(',').parse().unwrap();
+        assert!((end - 24.8).abs() < 0.3, "{end}");
     }
 
     #[test]

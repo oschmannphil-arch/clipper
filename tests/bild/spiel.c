@@ -57,6 +57,7 @@ static void present(void) { // Fehler melden, sonst sieht ein hängendes Testspi
     if (r != last) { printf("Present=%08lx nach %lu ms\n", r, GetTickCount() - start); last = r; }
 }
 static void paint(int spiel, DWORD n) {
+    n /= 5; // Jedes Bild neu schafft ein Testrechner ohne Grafikkarte nicht, dann läge die Aufnahme weit zurück.
     float dim = 0.2f + 0.3f * (n * 53 % 89) / 89, color[4] = { spiel ? dim : 0, 0, spiel ? 0 : dim, 1 }, bright[4] = { spiel, 0, !spiel, 1 };
     DXGI_SWAP_CHAIN_DESC d; IDXGISwapChain3_GetDesc(sc, &d); int w = d.BufferDesc.Width, x0 = n * 37 % 97 * w / 2 / 97;
     D3D11_RECT bar = { x0, 0, x0 + w / 2, d.BufferDesc.Height };

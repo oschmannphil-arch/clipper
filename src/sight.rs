@@ -421,6 +421,13 @@ pub struct Check {
     quiet: u32,
 }
 
+/// Fürs Protokoll.
+impl std::fmt::Display for Check {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} Blicke, {} Mal anders als der Bildschirm, {} Mal schwarz", self.quiet, self.proofs, self.black)
+    }
+}
+
 impl Check {
     /// Sekunden bis zum nächsten Blick. Läuft alles, genügt es selten.
     pub fn pause(&self) -> u64 {
@@ -431,7 +438,7 @@ impl Check {
         }
     }
 
-    /// `recorded` ist das neueste Bild der Aufnahme, `screen` holt das vom Bildschirm und kostet, läuft also nur bei Verdacht.
+    /// `recorded` ist das neueste Bild der Aufnahme, `screen` holt das vom Bildschirm und läuft nur, wenn sich in der Aufnahme nichts tut.
     pub fn look(&mut self, recorded: Vec<u8>, screen: impl FnOnce() -> Option<Vec<u8>>) -> Look {
         let black = black(&recorded);
         let moved = !self.recorded.is_empty() && !same(&recorded, &self.recorded);
@@ -446,16 +453,19 @@ impl Check {
         self.quiet += 1;
         self.black = if black { self.black + 1 } else { 0 };
         if let Some(screen) = screen() {
-            if same(&screen, &self.recorded) {
-                // Alles stimmt überein, das Spiel steht einfach still.
-                (self.proofs, self.screen) = (0, screen);
+            let alike = resemble(&screen, &self.recorded);
+            let since = if self.screen.is_empty() { 0 } else { different(&screen, &self.screen) };
+            // Stimmt das Bild, steht das Spiel einfach still. Ebenso, wenn sich auf dem Bildschirm nichts mehr tut: Dann ist die
+            // Aufnahme nur nicht bis zum letzten Bild fertig.
+            let calm = alike > 0.9 || !black && !self.screen.is_empty() && since <= FEW;
+            let proof = if black { different(&screen, &self.recorded) > MANY } else { since > MANY || alike < 0.5 && since > FEW };
+            self.screen = screen;
+            if calm {
+                self.proofs = 0;
                 return if self.black > 4 { Look::Dark } else { Look::Same };
             }
-            // Nur gegen den Bildschirm von vorhin: In HDR sehen Aufnahme und Bildschirm nie gleich aus. Und weil die Aufnahme
-            // etwas hinterherläuft, zählt erst der zweite Widerspruch.
-            let proof = if black { !self::black(&screen) } else { !self.screen.is_empty() && changed(&screen, &self.screen) };
+            // Die Aufnahme läuft etwas hinterher, deshalb zählt erst der zweite Widerspruch.
             self.proofs += u32::from(proof);
-            self.screen = screen;
         }
         match (self.proofs, self.black) {
             (2.., _) => Look::Wrong,
@@ -474,24 +484,45 @@ fn different(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 8).count()
 }
 
-/// Dasselbe Bild, auch wenn sich der Mauszeiger bewegt hat?
+/// So viele der 2304 Punkte ändert höchstens der Mauszeiger.
+const FEW: usize = 64 * 36 / 100;
+/// Mehr als eine Meldung oder ein Video, das jemand vor dem Spiel liegen hat.
+const MANY: usize = 64 * 36 / 4;
+
 fn same(a: &[u8], b: &[u8]) -> bool {
-    different(a, b) <= a.len() / 100
+    different(a, b) <= FEW
 }
 
-/// Hat sich viel verändert? Eine Meldung oder ein kleines Video am Rand genügt nicht.
-fn changed(a: &[u8], b: &[u8]) -> bool {
-    different(a, b) > a.len() / 8
+/// Zeigen beide dasselbe? Von 1 für gleich bis -1 für das Gegenteil. Vergleicht nur, was heller ist als was: In HDR sind die Farben
+/// auf dem Bildschirm andere als in der Aufnahme.
+fn resemble(a: &[u8], b: &[u8]) -> f64 {
+    let mean = |v: &[u8]| v.iter().map(|x| f64::from(*x)).sum::<f64>() / v.len() as f64;
+    let (ma, mb) = (mean(a), mean(b));
+    let sum = |f: &dyn Fn(f64, f64) -> f64| a.iter().zip(b).map(|(x, y)| f(f64::from(*x) - ma, f64::from(*y) - mb)).sum::<f64>();
+    let (va, vb) = (sum(&|x, _| x * x), sum(&|_, y| y * y));
+    // Ohne jeden Umriss zählt nur die Helligkeit.
+    if va.min(vb) < a.len() as f64 {
+        return f64::from(u8::from(same(a, b)));
+    }
+    sum(&|x, y| x * y) / (va * vb).sqrt()
 }
 
 /// Sieht sich einen Clip an, bevor er gespeichert wird. Der erste Abschnitt ist der Kopf, jeder weitere beginnt mit einem Keyframe.
 pub fn judge(ts: &[Chunk]) -> io::Result<Content> {
-    // Ein paar Bilder über die ganze Länge verteilt genügen, dazu die beiden letzten.
-    let (len, step) = (ts.len(), ts.len().div_ceil(8));
-    let mut at: Vec<usize> = (1..len).rev().step_by(step).chain(len.checked_sub(2).filter(|at| *at > 0)).collect();
+    let len = ts.len();
+    let show = |at: &[usize]| thumbs(&ts.iter().take(1).map(|header| &header[..]).chain(at.iter().map(|at| first_picture(&ts[*at]))).collect::<Vec<_>>());
+    let mut at: Vec<usize> = (len.saturating_sub(2).max(1)..len).collect();
+    // Bewegt sich am Ende etwas, und so ist es fast immer, ist nach zwei Bildern alles klar.
+    if let [before, last] = &show(&at)?[..]
+        && !same(before, last)
+    {
+        return Ok(Content::Fine);
+    }
+    // Sonst über die ganze Länge verteilt und zum Ende hin dichter: Hing es dort, fehlt dem Clip höchstens noch einmal so viel.
+    at.extend((1..len).rev().step_by(len.div_ceil(8)).chain((0..16).map_while(|i| (len - 1).checked_sub(1 << i).filter(|at| *at > 0))));
     at.sort_unstable();
     at.dedup();
-    let pictures = thumbs(&ts.iter().take(1).map(|header| &header[..]).chain(at.iter().map(|at| first_picture(&ts[*at]))).collect::<Vec<_>>())?;
+    let pictures = show(&at)?;
     let Some(last) = pictures.last() else { return Ok(Content::Fine) };
     if pictures.iter().all(|picture| black(picture)) {
         return Ok(Content::Black);
@@ -681,11 +712,23 @@ mod tests {
         (0..64 * 36).map(|i| if i < bright { 200 } else { 40 }).collect()
     }
 
+    /// Eine Szene, in der sich je nach `time` alles woanders befindet.
+    fn scene(time: u64) -> Vec<u8> {
+        let mut state = time + 1;
+        let mut blocks = Vec::new();
+        blocks.resize_with(16 * 9, || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 56) as u8
+        });
+        (0..64 * 36).map(|i| blocks[i / 64 / 4 * 16 + i % 64 / 4]).collect()
+    }
+
     #[test]
     fn notices_a_frozen_recording_even_if_the_cursor_moves() {
         let mut check = Check::default();
+        let cursor = |at: usize| { let mut menu = picture(500); menu[at..at + 3].fill(255); menu };
         // Das Menü steht, in der Aufnahme bewegt sich nur der Mauszeiger, auf dem Bildschirm läuft das Spiel.
-        let looks: Vec<Look> = (0..4).map(|i| check.look(picture(500 + 4 * i), || Some(picture(600 * i)))).collect();
+        let looks: Vec<Look> = (0..4).map(|i| check.look(cursor(600 + 90 * i), || Some(scene(i as u64)))).collect();
         assert_eq!(looks, [Look::Unclear, Look::Unclear, Look::Wrong, Look::Wrong]);
         // Sobald sich etwas tut, ist alles wieder gut.
         assert_eq!(check.look(picture(1200), || unreachable!()), Look::Moves);
@@ -693,29 +736,46 @@ mod tests {
     }
 
     #[test]
+    fn notices_it_even_if_little_moves_in_the_game() {
+        // Beim Zielen vor einer leeren Wand ändern sich nur ein paar Ziele, dem Menü ähnelt es trotzdem nie.
+        let mut check = Check::default();
+        let wall = |i: usize| { let mut wall = scene(5); wall[300 * i..300 * i + 40].fill(0); wall };
+        let looks: Vec<Look> = (0..3).map(|i| check.look(picture(500), || Some(wall(i)))).collect();
+        assert_eq!(looks, [Look::Unclear, Look::Unclear, Look::Wrong]);
+    }
+
+    #[test]
     fn a_menu_is_no_frozen_recording() {
+        // In HDR ist auf dem Bildschirm alles heller, und in der Ecke läuft noch ein Video von Discord.
+        let hdr = |i: u64| scene(7).iter().enumerate().map(|(at, v)| if at % 64 < 16 && at < 64 * 9 { scene(i)[at] } else { 90 + v / 2 }).collect::<Vec<u8>>();
         let mut check = Check::default();
         for i in 0..20 {
-            // Auf dem Bildschirm meldet sich in der Ecke jemand.
-            assert_ne!(check.look(picture(500), || Some(picture(500 + i % 2 * 100))), Look::Wrong);
+            assert_ne!(check.look(scene(7), || Some(hdr(i))), Look::Wrong);
         }
         assert_eq!(check.pause(), 12);
-        // Gerade wechselt das Menü, die Aufnahme läuft nur etwas hinterher.
-        assert_eq!(check.look(picture(500), || Some(picture(2000))), Look::Unclear);
-        assert_eq!(check.pause(), 3);
-        assert_eq!(check.look(picture(2000), || unreachable!()), Look::Moves);
+        // Ohne das Video ist nach einem Blick alles klar. Beim Speichern zählt das.
+        assert_eq!(Check::default().look(scene(7), || Some(hdr(7))), Look::Same);
+        // Das Menü hat gewechselt, und danach kam kein Bild mehr: Die Aufnahme zeigt noch das alte.
+        let mut check = Check::default();
+        let looks: Vec<Look> = (0..4).map(|_| check.look(scene(7), || Some(scene(8)))).collect();
+        assert_eq!(looks, [Look::Unclear, Look::Same, Look::Same, Look::Same]);
+        // Ein großes Video vor dem Menü.
+        let over = |i: u64| scene(7).iter().enumerate().map(|(at, v)| if at % 64 < 27 && at < 64 * 20 { scene(i)[at] } else { *v }).collect::<Vec<u8>>();
+        let mut check = Check::default();
+        assert!((0..20).all(|i| check.look(scene(7), || Some(over(i))) != Look::Wrong));
     }
 
     #[test]
     fn notices_a_black_recording() {
-        let mut check = Check::default();
         let black = || vec![0; 64 * 36];
-        assert_eq!(check.look(black(), || Some(picture(900))), Look::Unclear);
-        assert_eq!(check.look(black(), || Some(picture(900))), Look::Wrong);
+        let looks = |screen: &dyn Fn(u64) -> Vec<u8>| { let mut check = Check::default(); (0..5).map(|i| check.look(black(), || Some(screen(i)))).collect::<Vec<Look>>() };
+        assert_eq!(looks(&scene)[..2], [Look::Unclear, Look::Wrong]);
         // Ein Ladebildschirm ist überall schwarz, aber nicht ewig.
+        assert_eq!(looks(&|_| black())[3..], [Look::Same, Look::Dark]);
+        // Davor zeigt Discord, wer spricht.
+        assert_eq!(looks(&|_| { let mut names = black(); names[..50].fill(200); names })[3..], [Look::Unclear, Look::Dark]);
         let mut check = Check::default();
-        let looks: Vec<Look> = (0..5).map(|_| check.look(black(), || Some(black()))).collect();
-        assert_eq!(looks[3..], [Look::Same, Look::Dark]);
+        check.look(black(), || None);
         assert_eq!(check.look(picture(900), || unreachable!()), Look::Moves);
     }
 

@@ -548,12 +548,17 @@ fn mark(handle: &AppHandle) {
 fn store_tape(handle: &AppHandle, mut tape: FinishedTape) {
     let app = handle.state::<App>();
     // Der letzte Blick auf das Bild kann eine Weile her sein, bei einer kurzen gab es vielleicht noch keinen.
-    if let Ok((ts, game)) = app.recorder.cut(|ring| ring.snapshot(Duration::from_secs(tape.seconds.max(1))))
+    let mut whole = false;
+    let end = app.recorder.cut(|ring| {
+        whole = ring.buffered() >= Duration::from_secs(tape.seconds);
+        ring.snapshot(Duration::from_secs(tape.seconds.max(1)))
+    });
+    if let Ok((ts, game)) = end
         && game == tape.game
     {
-        match flaw(&app, &ts, game.as_deref()) {
-            Some(Flaw::Black | Flaw::Stuck { from: ..4 }) if tape.picture == Picture::Unchecked => tape.picture = Picture::Wrong,
-            Some(Flaw::Stuck { .. }) => tape.picture = Picture::Stuck,
+        match (flaw(&app, &ts, game.as_deref()), tape.picture) {
+            (Some(Flaw::Black | Flaw::Stuck { from: ..4 }), Picture::Unchecked) if whole => tape.picture = Picture::Wrong,
+            (Some(Flaw::Black), Picture::Unchecked) | (Some(Flaw::Stuck { .. }), _) => tape.picture = Picture::Stuck,
             _ => {}
         }
     }
@@ -567,7 +572,7 @@ fn store_tape(handle: &AppHandle, mut tape: FinishedTape) {
     let result = clips::add_tape(&settings.dir, &tape.path, tape.game.as_deref(), Some(&title), tape.marks);
     let mut message = say!("Aufnahme gespeichert, {}", "Recording saved, {}", length_name(tape.seconds));
     if tape.picture == Picture::Stuck {
-        message += t(". Am Ende hing das Bild", ". The picture was stuck at the end");
+        message += t(". Am Ende kam das Bild nicht an", ". The picture didn't arrive at the end");
     }
     finish(handle, Kind::Recording, result, message);
 }
