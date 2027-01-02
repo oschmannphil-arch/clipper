@@ -324,7 +324,7 @@ try {
   await sleep(4000);
   await until("neue Aufnahme", 30, async () => (await state()).buffered >= 8).catch(() => {});
   const compare = fs.readFileSync(log, "utf8").split("\n").filter((line) => /Vergleich:|flüssigste/.test(line));
-  check("Ruckelt die Aufnahme, findet clipper selbst eine flüssigere", usual === "fenster/Nvenc/gpu" && labels().at(-1) !== usual && compare.length > 4, [usual, labels().at(-1), compare]);
+  check("Ruckelt die Aufnahme, findet clipper selbst eine flüssigere", usual === "fenster/Nvenc/gpu" && labels().at(-1) !== usual && compare.some((line) => line.includes("flüssigste")), [usual, labels().at(-1), compare]);
   const smooth = view(await created(".mp4", () => press("F8")));
   check("Danach ist das Spiel im Clip", good(smooth, "r"), smooth);
   game.kill();

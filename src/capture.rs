@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ring::PACKET;
@@ -429,10 +430,11 @@ pub fn fast(settings: &Settings, target: &Target, encoder: Encoder) -> Vec<Video
 /// Bilder pro Sekunde, die `video` neben allem schafft, was gerade läuft, ohne `encode` nur seine Bildquelle. 0, wenn nichts kommt.
 pub fn pace(video: &Video, settings: &Settings, height: u32, encode: bool, over: &dyn Fn() -> bool) -> f64 {
     let output = encoding(video, if encode { &video.output } else { "" }, settings.fps, settings.kbit(height), SystemTime::now());
-    let args = format!("-copyts {} {output} -nostats -stats_period 0.2 -progress pipe:1 -f null -", video.input);
+    // `-t`: Wird clipper mittendrin beendet, hört auch das hier von selbst auf.
+    let args = format!("-copyts {} {output} -nostats -stats_period 0.2 -progress pipe:1 -t 10 -f null -", video.input);
     let Ok(mut child) = beside_game(&args, video.encoder).spawn() else { return 0.0 };
     let out = child.stdout.take().unwrap();
-    let (send, frames) = std::sync::mpsc::channel();
+    let (send, frames) = channel();
     std::thread::spawn(move || {
         for line in io::BufRead::lines(io::BufReader::new(out)).map_while(Result::ok) {
             if let Some(frame) = line.strip_prefix("frame=").and_then(|n| n.trim().parse::<u32>().ok()).filter(|n| *n > 0) {
@@ -442,7 +444,11 @@ pub fn pace(video: &Video, settings: &Settings, height: u32, encode: bool, over:
     });
     let (begun, mut first, mut last) = (Instant::now(), None, None);
     while !over() && begun.elapsed() < Duration::from_secs(10) {
-        let Ok((at, frame)) = frames.recv_timeout(Duration::from_millis(200)) else { continue };
+        let (at, frame) = match frames.recv_timeout(Duration::from_millis(200)) {
+            Ok(frame) => frame,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         #[cfg(windows)]
         if last.is_none() {
             prefer(&child);
