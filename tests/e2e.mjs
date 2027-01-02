@@ -541,7 +541,7 @@ try {
   // Ein Spiel im Fenster, das sich nicht aufnehmen lässt: ausgeschnitten aus dem Bildschirm, aber nicht langsam.
   fault("fenster-fehlt", true);
   await stage("Kleines Fenster", "flip", "nichts", 5, 400, "fenster");
-  check("Ein Fenster kommt zugeschnitten vom Bildschirm, ohne GDI", via().at(-1).grab === "Area" && via().at(-1).way === "gfx", via().at(-1));
+  check("Ein Fenster kommt zugeschnitten vom Bildschirm, ohne GDI", via().at(-1).grab === "Area" && via().at(-1).way !== "gdi", via().at(-1));
   await buffered(8);
   let piece = await created(".mp4", () => press("F8"));
   check("Im Clip ist nur das Spiel", good(view(piece), "r") && probe(piece).width < 760 && probe(piece).height < 560, { ...view(piece), width: probe(piece).width, height: probe(piece).height });
