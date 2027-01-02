@@ -1,5 +1,10 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.6.1", changes: [
+    "Ruckelt eine Aufnahme, vergleicht clipper die Aufnahmewege jetzt verlässlich: mehrmals abwechselnd und gegen die laufende Aufnahme. Vorher konnte eine leichtere Stelle im Spiel das Ergebnis verfälschen.",
+  ], en: [
+    "If a recording stutters, clipper now compares the ways of recording reliably: several times in turn and against the running recording. Before, an easier moment in the game could distort the result.",
+  ] },
   { version: "1.6.0", changes: [
     "Neue Stufe „Stark“ gegen Geräusche am Mikrofon: Tastatur und Maus sind jetzt auch dann viel leiser, wenn du gerade sprichst. Sie braucht etwa 45 MB RAM mehr und ist nur an, wenn du sie auswählst.",
     "Klickst du den Hinweis zum abgeschalteten Windows-Dienst weg, kommt er nicht wieder.",

@@ -429,12 +429,21 @@ pub fn fast(settings: &Settings, target: &Target, encoder: Encoder) -> Vec<Video
     inputs.iter().filter(|input| input.label != SLOW).flat_map(|input| variants(input, encoder, size)).filter(|video| video.encoder == encoder).collect()
 }
 
-/// Bilder pro Sekunde, die `video` neben allem schafft, was gerade läuft, ohne `encode` nur seine Bildquelle. 0, wenn nichts kommt.
-pub fn pace(video: &Video, settings: &Settings, height: u32, encode: bool, over: &dyn Fn() -> bool) -> f64 {
+/// Bilder pro Sekunde, einmal von der Probe und einmal von der Aufnahme, die in denselben Sekunden daneben lief.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    pub own: f64,
+    pub beside: f64,
+}
+
+/// Was `video` neben allem schafft, was gerade läuft, ohne `encode` nur seine Bildquelle. 0, wenn nichts kommt.
+/// `recorded` zählt die Bilder der laufenden Aufnahme.
+pub fn pace(video: &Video, settings: &Settings, height: u32, encode: bool, recorded: &dyn Fn() -> u32, over: &dyn Fn() -> bool) -> Pace {
+    let nothing = Pace { own: 0.0, beside: 0.0 };
     let output = encoding(video, if encode { &video.output } else { "" }, settings.fps, settings.kbit(height), SystemTime::now());
     // `-t`: Wird clipper mittendrin beendet, hört auch das hier von selbst auf.
     let args = format!("-copyts {} {output} -nostats -stats_period 0.2 -progress pipe:1 -t 10 -f null -", video.input);
-    let Ok(mut child) = beside_game(&args, video.encoder).spawn() else { return 0.0 };
+    let Ok(mut child) = beside_game(&args, video.encoder).spawn() else { return nothing };
     let out = child.stdout.take().unwrap();
     let (send, frames) = channel();
     std::thread::spawn(move || {
@@ -455,20 +464,24 @@ pub fn pace(video: &Video, settings: &Settings, height: u32, encode: bool, over:
         if last.is_none() {
             prefer(&child);
         }
-        last = Some((at, frame));
+        let beside = recorded();
+        last = Some((at, frame, beside));
         // Der Anlauf zählt nicht mit.
-        let (since, _) = *first.get_or_insert((at + Duration::from_secs(1), 0));
+        let (since, ..) = *first.get_or_insert((at + Duration::from_secs(1), frame, beside));
         if at < since {
-            first = Some((since, frame));
-        } else if at - since > Duration::from_secs(4) {
+            first = Some((since, frame, beside));
+        } else if at - since > Duration::from_secs(3) {
             break;
         }
     }
     let _ = child.kill();
     let _ = child.wait();
     match (first, last) {
-        (Some((since, before)), Some((at, frame))) if at > since + Duration::from_secs(2) => (frame - before) as f64 / (at - since).as_secs_f64(),
-        _ => 0.0,
+        (Some((since, before, recorded)), Some((at, frame, beside))) if at > since + Duration::from_secs(2) => {
+            let rate = |frames: u32| frames as f64 / (at - since).as_secs_f64();
+            Pace { own: rate(frame - before), beside: rate(beside.wrapping_sub(recorded)) }
+        }
+        _ => nothing,
     }
 }
 
@@ -606,14 +619,17 @@ mod tests {
                 steady: false,
                 encoder: Encoder::Cpu,
             };
-            super::pace(&video, &Settings { fps: 30, ..Settings::default() }, 180, encode, &|| false)
+            // Die Aufnahme daneben liefert gleichmäßig 20 Bilder.
+            let start = Instant::now();
+            super::pace(&video, &Settings { fps: 30, ..Settings::default() }, 180, encode, &|| (start.elapsed().as_secs_f64() * 20.0) as u32, &|| false)
         };
         std::thread::scope(|scope| {
             for (rate, filter, encode, expected) in [(60, "", true, 30.0), (60, "fps=10,", true, 10.0), (60, "fps=10,", false, 30.0), (12, "", false, 12.0)] {
                 let pace = &pace;
                 scope.spawn(move || {
                     let found = pace(rate, filter, encode);
-                    assert!((found - expected).abs() < 0.15 * expected, "{found} statt {expected} bei {rate} {filter} {encode}");
+                    let near = |value: f64, expected: f64| (value - expected).abs() < 0.15 * expected;
+                    assert!(near(found.own, expected) && near(found.beside, 20.0), "{found:?} statt {expected} bei {rate} {filter} {encode}");
                 });
             }
         });
