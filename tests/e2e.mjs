@@ -440,10 +440,10 @@ try {
   await keepSaving("Altes Fenster hängt", 40, () => ways().at(-1) === "Screen");
   check("Hängt das Fenster, nimmt clipper von selbst den Bildschirm", ways().at(-1) === "Screen", ways());
   check("Die laufende Aufnahme endet und bleibt erhalten", (await state()).taping == null && (await tapes()) === had + 1, [had, await tapes()]);
+  const latest = (seconds) => main.evaluate((seconds) => window.__TAURI__.core.invoke("save_clip", { seconds, sound: "all" }), seconds);
   // Nur die letzten Sekunden: Davor hat der Testrechner die Clips von eben ausgewertet und kam mit dem Aufnehmen kaum nach.
-  const latest = () => main.evaluate(() => window.__TAURI__.core.invoke("save_clip", { seconds: 5, sound: "all" }));
   await sleep(7000);
-  seen = view(await created(".mp4", latest));
+  seen = view(await created(".mp4", () => latest(5)));
   check("Danach ist das Spiel im Clip", good(seen, "r"), seen);
 
   // Jetzt kommt das Bild vom Bildschirm. Was sich davor schiebt, darf trotzdem nirgends landen.
@@ -470,7 +470,8 @@ try {
   // In Discord tut sich immer etwas. Steht alles still, liefert Windows kein neues Bild, und ffmpeg behält das letzte noch für sich.
   const visitor = await visit("voll", "belebt");
   await sleep(6000);
-  seen = view(await created(".mp4", () => press("F8")));
+  // F8 speichert hier nur zehn Sekunden, und so lange liegt Discord vielleicht schon davor.
+  seen = view(await created(".mp4", () => latest(30)));
   check("Mit „Spiel, sonst Hauptbildschirm“ läuft es weiter, und Discord ist dabei", /r.*g{15}$/.test(seen.colors) && (await state()).status.state === "recording", { ...seen, status: (await state()).status });
   visitor.kill();
   await sleep(500);
@@ -520,7 +521,7 @@ try {
   // Ein Klick wie von einem ungeduldigen Spieler, darauf legt Windows „Keine Rückmeldung“ darüber.
   for (const second of [43, 46]) { await at(second); pressAnd("[void][Win.K]::SetCursorPos(500, 400); [Win.K]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [Win.K]::mouse_event(4,0,0,0,[UIntPtr]::Zero)"); }
   // Das Fenster „Keine Rückmeldung“ gehört dem dwm. Solange es vorne ist, kamen nachgemachte Tasten nie an, auch nicht bei der alten Fassung.
-  const byClick = () => main.evaluate(() => window.__TAURI__.core.invoke("save_clip", { seconds: 30, sound: "all" }));
+  const byClick = () => latest(30);
   await keepSaving("Spiel antwortet nicht", 50, () => ways().at(-1) === "Screen", byClick);
   check("Antwortet das Spiel nicht, nimmt clipper den Bildschirm", ways().at(-1) === "Screen", ways());
   await buffered(5);
