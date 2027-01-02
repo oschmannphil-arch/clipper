@@ -1,6 +1,6 @@
 [package]
 name = "clipper"
-version = "1.5.7"
+version = "1.5.8"
 repository = "https://github.com/oschmannphil-arch/clipper"
 edition = "2024"
 
