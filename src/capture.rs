@@ -413,6 +413,14 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Chi
     Ok((child, start))
 }
 
+/// Lastet ein Spiel die Grafikkarte aus, kommt die Aufnahme sonst zu spät dran, und im Clip fehlen Bilder.
+/// Windows erlaubt das erst, wenn `child` die Grafikkarte schon benutzt. Nicht „Echtzeit“: Daran stürzen manche Treiber ab.
+#[cfg(windows)]
+pub fn prefer(child: &impl std::os::windows::io::AsRawHandle) -> bool {
+    use windows_sys::Wdk::Graphics::Direct3D::{D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH, D3DKMTSetProcessSchedulingPriorityClass};
+    unsafe { D3DKMTSetProcessSchedulingPriorityClass(child.as_raw_handle(), D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH) == 0 }
+}
+
 /// Gibt jedes TS-Paket weiter, bis `sink` `false` liefert oder ffmpeg endet.
 ///
 /// Ein eigener Thread leert ffmpegs Ausgabe. Hält `sink` einmal auf, etwa an einer Sperre oder der Festplatte,

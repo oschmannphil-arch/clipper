@@ -1,5 +1,12 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.7", changes: [
+    "Die Aufnahme hat jetzt Vorrang auf der Grafikkarte. Lastet ein Spiel wie Marvel Rivals sie voll aus, soll der Clip so weniger ruckeln.",
+    "Im Protokoll steht jede Minute, wie viele Bilder ankamen und wie lang die größte Lücke war.",
+  ], en: [
+    "Recording now has priority on the graphics card. When a game like Marvel Rivals uses all of it, clips should stutter less.",
+    "The log now shows every minute how many frames arrived and how long the largest gap was.",
+  ] },
   { version: "1.5.6", changes: [
     "clipper bleibt nicht mehr unbemerkt auf dem langsamen Aufnahmeweg, auf dem Clips ruckeln. Es probiert die schnellen Wege weiter, wechselt von selbst zurück und zeigt solange „langsame Aufnahme“.",
     "Hängt das Bild eines Spiels, fällt das viel schneller auf. Auch F8 schaltet dann gleich um, statt nur um einen neuen Versuch zu bitten.",

@@ -35,11 +35,23 @@ pub struct Ring {
     /// Eine neue Aufnahme hat eigene Zeitstempel, also fliegt mit ihrem ersten Bild der alte Inhalt raus.
     /// Bis dahin bleibt er: So lässt sich auch nach dem Ende eines Spiels noch ein Clip speichern.
     fresh: bool,
+    /// Im Abschnitt, der gerade läuft: Pakete des Keyframes, Bilder danach und deren Pakete.
+    sizes: [usize; 3],
+    still: Option<Instant>,
 }
 
 /// Beginnt mit diesem Paket ein neues Bild?
 pub fn starts_picture(packet: &[u8; PACKET]) -> bool {
-    u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff == PID_VIDEO && packet[1] & 0x40 != 0
+    is_video(packet) && packet[1] & 0x40 != 0
+}
+
+/// Beginnt hier ein Bild, ab dem man die Aufnahme abspielen kann?
+pub fn starts_keyframe(packet: &[u8; PACKET]) -> bool {
+    starts_picture(packet) && packet[3] & 0x20 != 0 && packet[4] > 0 && packet[5] & 0x40 != 0
+}
+
+pub fn is_video(packet: &[u8; PACKET]) -> bool {
+    u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff == PID_VIDEO
 }
 
 /// Zeitstempel aus dem PES-Kopf am Anfang eines Bildes.
@@ -55,7 +67,7 @@ fn timestamp(packet: &[u8; PACKET]) -> Option<u64> {
 
 impl Ring {
     pub fn new(keep: Duration) -> Self {
-        Ring { keep, pat: Vec::new(), pmt: Vec::new(), gops: VecDeque::new(), last: 0, seen: Instant::now(), complete: 0, fresh: false }
+        Ring { keep, pat: Vec::new(), pmt: Vec::new(), gops: VecDeque::new(), last: 0, seen: Instant::now(), complete: 0, fresh: false, sizes: [0; 3], still: None }
     }
 
     pub fn set_keep(&mut self, keep: Duration) {
@@ -68,6 +80,32 @@ impl Ring {
 
     pub fn clear(&mut self) {
         self.gops.clear();
+    }
+
+    /// Vergisst alle Abschnitte, in denen etwas aus den letzten `time` steckt.
+    pub fn forget(&mut self, time: Duration) {
+        let end = self.last;
+        while let Some((start, _)) = self.gops.pop_back() {
+            self.seen = self.seen.checked_sub(between(start, self.last)).unwrap_or(self.seen);
+            self.last = start;
+            self.complete = self.gops.back().map_or(0, |(_, data)| data.len());
+            if between(start, end) >= time {
+                break;
+            }
+        }
+    }
+
+    /// So lange kam kein neues Bild mehr.
+    pub fn idle(&self) -> Duration {
+        self.seen.elapsed()
+    }
+
+    /// Seit wann sich im Bild kaum noch etwas tut. Dafür genügt die Größe der Bilder, denn eines, das dem vorigen gleicht, ist
+    /// fast leer. Sicher ist das nicht, und ob die Aufnahme hängt oder das Spiel selbst still steht, sagt es auch nicht.
+    pub fn still(&self) -> Option<Instant> {
+        // Manche Wege liefern gar nichts, wenn sich nichts ändert.
+        let silent = (self.idle() > Duration::from_secs(1)).then_some(self.seen);
+        self.still.or(silent)
     }
 
     /// Wie viel ein Clip jetzt enthalten würde, höchstens die eingestellte Länge.
@@ -88,10 +126,10 @@ impl Ring {
             _ => {}
         }
         let picture = starts_picture(packet);
-        let has_adaptation = packet[3] & 0x20 != 0 && packet[4] > 0;
-        let keyframe = picture && has_adaptation && packet[5] & 0x40 != 0;
+        let keyframe = starts_keyframe(packet);
         if keyframe && std::mem::take(&mut self.fresh) {
             self.gops.clear();
+            (self.sizes, self.still) = ([0; 3], None);
         }
         if self.fresh {
             return false;
@@ -102,6 +140,11 @@ impl Ring {
             self.complete = self.gops.back().map_or(0, |(_, data)| data.len());
         }
         if keyframe {
+            let [key, pictures, rest] = std::mem::take(&mut self.sizes);
+            // Ein stehendes Bild bessert der Encoder in jedem Abschnitt noch etwas nach, gemessen bis zum Dreifachen des Keyframes.
+            // Ein Schwenk oder kleine Ziele brauchen manchmal auch nicht mehr.
+            let calm = key > 0 && rest <= 4 * key.max(pictures);
+            self.still = if calm { self.still.or(self.seen.checked_sub(self.gops.back().map_or(Duration::ZERO, |(start, _)| between(*start, self.last)))) } else { None };
             self.complete = 0;
             if let Some((_, data)) = self.gops.back_mut() {
                 Arc::make_mut(data).shrink_to_fit(); // sonst bleibt bis zur Hälfte des Puffers ungenutzt
@@ -111,6 +154,11 @@ impl Ring {
             while self.gops.get(1).is_some_and(|(start, _)| between(*start, self.last) >= self.keep) {
                 self.gops.pop_front();
             }
+        }
+        if is_video(packet) {
+            let [key, pictures, rest] = &mut self.sizes;
+            *pictures += usize::from(picture && !keyframe);
+            *if *pictures == 0 { key } else { rest } += 1;
         }
         // Alles vor dem ersten Keyframe ist nicht dekodierbar.
         if let Some((_, data)) = self.gops.back_mut() {
@@ -158,8 +206,9 @@ impl Ring {
         let closed = self.gops.range(first..self.gops.len() - 1).map(|(_, data)| data.clone());
         // Das letzte Bild kommt gerade erst an und wäre abgeschnitten.
         let end = if self.complete == 0 && first == self.gops.len() - 1 { open.len() } else { self.complete };
-        let open = Chunk::new(open[..end].to_vec());
-        Some(std::iter::once(Chunk::new(self.header())).chain(closed).chain([open]).collect())
+        // Direkt nach einem Keyframe ist noch nichts fertig.
+        let open = (end > 0).then(|| Chunk::new(open[..end].to_vec()));
+        Some(std::iter::once(Chunk::new(self.header())).chain(closed).chain(open).collect())
     }
 }
 
@@ -204,6 +253,8 @@ mod tests {
         assert_eq!(ring.buffered(), Duration::from_secs(3));
         // Der letzte Keyframe ist noch unterwegs und fehlt deshalb.
         assert_eq!(tags(&ring, 600), [1, 2, 16, 56, 17, 57, 18, 58]);
+        // Auch kein leerer Abschnitt, sonst fehlt der Prüfung das neueste Bild.
+        assert_eq!(ring.snapshot(Duration::from_secs(600)).unwrap().len(), 4);
         ring.push(&packet(PID_VIDEO, false, t0 + 9.5, 30));
         assert_eq!(tags(&ring, 600), [1, 2, 16, 56, 17, 57, 18, 58, 19, 59]);
         assert_eq!(tags(&ring, 1), [1, 2, 18, 58, 19, 59]);
@@ -221,10 +272,19 @@ mod tests {
         assert_eq!(earlier(&ring, 1.0, 1.0), None);
         ring.seen += Duration::from_secs(3);
 
+        // Etwas hat sich vor das Spiel geschoben: Der Abschnitt ab 9 s ist weg, der davor reicht mit seinem Ende auch hinein.
+        ring.push(&packet(PID_VIDEO, true, t0 + 10.0, 31));
+        ring.forget(Duration::from_secs_f64(0.5));
+        assert_eq!(tags(&ring, 600), [1, 2, 17, 57, 18, 58]);
+        // Danach geht es mit dem nächsten Keyframe weiter.
+        ring.push(&packet(PID_VIDEO, true, t0 + 12.0, 19));
+        ring.push(&packet(PID_VIDEO, false, t0 + 12.5, 59));
+        assert_eq!(tags(&ring, 1), [1, 2, 18, 58, 19]);
+
         // Neue Aufnahme: alter Inhalt bleibt bis zum ersten eigenen Keyframe.
         ring.begin();
         ring.push(&packet(0x101, true, 0.0, 90));
-        assert_eq!(tags(&ring, 1), [1, 2, 18, 58, 19, 59]);
+        assert_eq!(tags(&ring, 1), [1, 2, 18, 58, 19]);
         ring.push(&packet(PID_VIDEO, true, 0.2, 91));
         assert_eq!(tags(&ring, 600), [1, 2, 91]);
     }

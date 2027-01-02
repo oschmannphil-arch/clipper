@@ -35,8 +35,9 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use clips::Kind;
 use moments::Moment;
-use recorder::{Blocked, FinishedTape, Recorder, Status};
+use recorder::{Blocked, FinishedTape, Picture, Recorder, Status};
 use settings::{Encoder, Settings, Sound, Source, Theme};
+use sight::Content;
 use text::{say, t};
 
 /// Startparameter beim Autostart: gleich in den Infobereich.
@@ -420,34 +421,68 @@ fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
             have = ring.buffered().min(length);
             ring.snapshot(length)
         });
-        let game = app.recorder.game();
         // Ohne getrennte Spuren gibt es nur den ganzen Ton.
         let sound = if app.settings().audio.separate { sound } else { Sound::All };
         let _one_at_a_time = app.saving.lock().unwrap();
-        let result = snapshot.and_then(|ts| {
+        let mut message = say!("Clip gespeichert, {}", "Clip saved, {}", length_name(have.as_secs_f64().round() as u64));
+        let result = snapshot.and_then(|(mut ts, game, taken)| {
+            if let Some(note) = check_picture(&app, &mut ts, game.as_deref(), taken)? {
+                message = say!("Clip gespeichert. {note}", "Clip saved. {note}");
+            }
             let settings = app.settings();
             let title = clips::title(&settings.clip_name, game.as_deref());
             clips::add(&settings.dir, game.as_deref(), Some(&title), Kind::Clip, |out| clips::write_clip(&ts, sound, out))
         });
-        let message = say!("Clip gespeichert, {}", "Clip saved, {}", length_name(have.as_secs_f64().round() as u64));
         finish(&handle, Kind::Clip, result, message);
     });
+}
+
+/// Was ein Ausschnitt wirklich vom Spiel zeigt.
+fn judge(app: &App, ts: &[ring::Chunk], game: Option<&str>, taken: Instant) -> Content {
+    if game.is_none() {
+        return Content::Fine;
+    }
+    sight::judge(ts, || app.recorder.stuck(taken)).unwrap_or_else(|e| {
+        capture::log(&format!("Bild nicht geprüft: {e}"));
+        Content::Fine
+    })
+}
+
+/// Lässt von `ts` nur übrig, was wirklich das Spiel zeigt. Der Fehler sagt, was hilft, die Anmerkung gehört zur Meldung.
+fn check_picture(app: &App, ts: &mut Vec<ring::Chunk>, game: Option<&str>, taken: Instant) -> Outcome<Option<&'static str>> {
+    let name = game.unwrap_or_default();
+    match judge(app, ts, game, taken) {
+        Content::Fine => Ok(None),
+        Content::Stuck { from: from @ 4.. } => {
+            ts.truncate(from);
+            Ok(Some(t("Das Ende fehlt, dort hing das Bild", "The end is missing, the picture was stuck there")))
+        }
+        Content::Stuck { .. } => Err(say!("Nichts gespeichert, das Bild von {name} hing. Versuch es gleich noch einmal.", "Nothing saved, the picture of {name} was stuck. Try again in a moment.")),
+        Content::Black => Err(say!(
+            "Nichts gespeichert, das Bild von {name} ist schwarz. Stell im Spiel „Randlos“ ein (Borderless).",
+            "Nothing saved, the picture of {name} is black. Set the game to borderless."
+        )),
+    }
 }
 
 fn save_moment(handle: &AppHandle, moment: Moment) {
     let app = handle.state::<App>();
     let (length, ago) = moment.span(Instant::now());
     // Pausiert, gerade neu gestartet oder ohne Bild: Dann gibt es von dem Moment nichts.
-    let ts = match app.recorder.cut(|ring| ring.scene(length, ago, moments::AFTER)) {
-        Ok(ts) => ts,
+    let (mut ts, taken) = match app.recorder.cut(|ring| ring.scene(length, ago, moments::AFTER)) {
+        Ok((ts, _, taken)) => (ts, taken),
         Err(reason) => return capture::log(&format!("Auto-Clip {}: {reason}", moment.title)),
     };
     let handle = handle.clone();
     std::thread::spawn(move || {
         let app = handle.state::<App>();
         let _one_at_a_time = app.saving.lock().unwrap();
-        let result = clips::add_auto(&app.settings().dir, moment.game.as_deref(), &moment.title, |out| clips::write_clip(&ts, Sound::All, out));
-        finish(&handle, Kind::Clip, result, say!("Auto-Clip gespeichert: {}", "Auto clip saved: {}", moment.title));
+        let mut message = say!("Auto-Clip gespeichert: {}", "Auto clip saved: {}", moment.title);
+        let result = check_picture(&app, &mut ts, moment.game.as_deref(), taken).and_then(|note| {
+            message += &note.map(|note| format!(". {note}")).unwrap_or_default();
+            clips::add_auto(&app.settings().dir, moment.game.as_deref(), &moment.title, |out| clips::write_clip(&ts, Sound::All, out))
+        });
+        finish(&handle, Kind::Clip, result, message);
     });
 }
 
@@ -455,9 +490,9 @@ fn take_screenshot(handle: &AppHandle) {
     let handle = handle.clone();
     std::thread::spawn(move || {
         let app = handle.state::<App>();
-        let snapshot = app.recorder.cut(|ring| ring.snapshot(Duration::from_secs(1)));
-        let game = app.recorder.game();
-        let result = snapshot.and_then(|ts| {
+        // Ein Bild von vorhin wäre das falsche.
+        let result = app.recorder.live().and_then(|()| app.recorder.cut(|ring| ring.snapshot(Duration::from_secs(3)))).and_then(|(mut ts, game, taken)| {
+            check_picture(&app, &mut ts, game.as_deref(), taken)?;
             let write = |out: &Path| clips::write_screenshot(&ts, out);
             let settings = app.settings();
             let title = clips::title(&settings.clip_name, game.as_deref());
@@ -496,12 +531,35 @@ fn mark(handle: &AppHandle) {
     });
 }
 
-fn store_tape(handle: &AppHandle, tape: FinishedTape) {
+fn store_tape(handle: &AppHandle, mut tape: FinishedTape) {
     let app = handle.state::<App>();
+    // Der letzte Blick auf das Bild kann eine Weile her sein, bei einer kurzen gab es vielleicht noch keinen.
+    let mut whole = false;
+    let end = app.recorder.cut(|ring| {
+        whole = ring.buffered() >= Duration::from_secs(tape.seconds);
+        ring.snapshot(Duration::from_secs(tape.seconds.max(1)))
+    });
+    if let Ok((ts, game, taken)) = end
+        && game == tape.game
+    {
+        match (judge(&app, &ts, game.as_deref(), taken), tape.picture) {
+            (Content::Black | Content::Stuck { from: ..4 }, Picture::Unchecked) if whole => tape.picture = Picture::Wrong,
+            (Content::Black, Picture::Unchecked) | (Content::Stuck { .. }, _) => tape.picture = Picture::Stuck,
+            _ => {}
+        }
+    }
+    if tape.picture == Picture::Wrong {
+        let _ = std::fs::remove_file(&tape.path);
+        let game = tape.game.unwrap_or_default();
+        return fail(handle, &say!("Aufnahme verworfen, das Bild von {game} kam darin nicht an.", "Recording discarded, the picture of {game} didn't arrive in it."));
+    }
     let settings = app.settings();
     let title = clips::title(&settings.clip_name, tape.game.as_deref());
     let result = clips::add_tape(&settings.dir, &tape.path, tape.game.as_deref(), Some(&title), tape.marks);
-    let message = say!("Aufnahme gespeichert, {}", "Recording saved, {}", length_name(tape.seconds));
+    let mut message = say!("Aufnahme gespeichert, {}", "Recording saved, {}", length_name(tape.seconds));
+    if tape.picture == Picture::Stuck {
+        message += t(". Am Ende kam das Bild nicht an", ". The picture didn't arrive at the end");
+    }
     finish(handle, Kind::Recording, result, message);
 }
 
