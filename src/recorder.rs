@@ -594,15 +594,18 @@ impl Recorder {
                 if stopped.recv_timeout(Duration::from_secs(1)) != Err(RecvTimeoutError::Timeout) {
                     return;
                 }
-                if !check.moving() || early.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+                if !check.moving() {
                     continue;
                 }
                 let (silent, ts) = {
                     let ring = self.ring.lock().unwrap();
-                    if ring.still().is_none_or(|since| since.elapsed() < Duration::from_secs(2)) {
+                    // Kommt gar nichts mehr, hängt es eher, als wenn sich nur wenig tut.
+                    let silent = ring.idle() > Duration::from_secs(2);
+                    let rest = Duration::from_secs(if silent { 10 } else { 30 });
+                    if early.is_some_and(|at| at.elapsed() < rest) || ring.still().is_none_or(|since| since.elapsed() < Duration::from_secs(2)) {
                         continue;
                     }
-                    (ring.idle() > Duration::from_secs(2), ring.snapshot(Duration::from_secs(2)).unwrap_or_default())
+                    (silent, ring.snapshot(Duration::from_secs(2)).unwrap_or_default())
                 };
                 early = Some(Instant::now());
                 // Kommt gar kein Bild mehr, gibt es nichts zu vergleichen.
