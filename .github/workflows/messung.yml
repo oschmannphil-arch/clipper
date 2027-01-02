@@ -2,9 +2,12 @@ name: Messung
 on: push
 permissions: {}
 jobs:
-  takt:
-    runs-on: windows-latest
-    timeout-minutes: 8
+  dienst:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2025, windows-11-arm] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: choco install ffmpeg --version 8.1 --no-progress -y | Select-Object -Last 1
@@ -12,6 +15,8 @@ jobs:
         run: |
           New-Item -ItemType Directory mit | Out-Null
           Copy-Item (Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffmpeg.exe)[0].FullName mit
-          gcc -O1 -shared -o mit/d3d11.dll versuch/d3d11.c -ldxguid
-          gcc -O1 versuch/uhr.c -o uhr.exe -ld3d11 -ldxgi
-          python versuch/takt.py
+          if (-not (Get-Command gcc -ErrorAction Ignore)) { choco install mingw --no-progress -y | Select-Object -Last 1; $env:Path += ';C:\ProgramData\mingw64\mingw64\bin;C:\mingw64\bin' }
+          gcc -O1 -shared -static -o mit/d3d11.dll versuch/d3d11.c -ldxguid
+          gcc -O1 -static versuch/uhr.c -o uhr.exe -ld3d11 -ldxgi
+          ./versuch/dienst.ps1
+          exit 0

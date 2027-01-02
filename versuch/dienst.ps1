@@ -1,34 +1,29 @@
-# Schaltet auf diesem Wegwerf-Testrechner Dienste einzeln ab, bis die Aufnahme mit 0x80070422 scheitert.
-param([int]$part, [int]$of)
-$ff = (Get-Item mit/ffmpeg.exe).FullName
-function Probe {
-    $p = Start-Process $ff '-v error -init_hw_device d3d11va=x -f lavfi -i gfxcapture=monitor_idx=0 -frames:v 1 -f null -' -PassThru -NoNewWindow -RedirectStandardError err.txt
-    if (-not $p.WaitForExit(9000)) { $p.Kill(); return 'haengt' }
-    $all = Get-Content err.txt -Raw
-    if ($all -match '0x[0-9A-Fa-f]{8}\)') { return $Matches[0].TrimEnd(')') }
-    if ($p.ExitCode -ne 0) { return "Fehler $($p.ExitCode) $($all -replace '\s+', ' ')".Substring(0, 90) }
-    'geht'
+# Kommt 0x80070422, wenn CaptureService beim Anmelden abgeschaltet war? Und reicht danach Einschalten und neu Anmelden?
+Add-Type -AssemblyName System.Web
+$word = [guid]::NewGuid().ToString() + 'aA1!'; $secret = ConvertTo-SecureString $word -AsPlainText -Force
+icacls . /grant "*S-1-1-0:(OI)(CI)F" /T | Out-Null
+$uhr = Start-Process ./uhr.exe 0 -PassThru -RedirectStandardOutput uhr.txt; Start-Sleep 2
+function Lage { (Get-Service CaptureService* | ForEach-Object { "$($_.Name)=$($_.Status)/$($_.StartType)" }) -join ', ' }
+function Probe($wer, $who) {
+    Remove-Item err.txt, lauf.txt -ErrorAction Ignore
+    Set-Content lauf.cmd "@`"$PWD\mit\ffmpeg.exe`" -v error -init_hw_device d3d11va=x -f lavfi -i gfxcapture=monitor_idx=0 -frames:v 3 -f null - 2> `"$PWD\err.txt`"`r`n@echo Ende %errorlevel% > `"$PWD\lauf.txt`""
+    $more = @{}; if ($who) { $more = @{ Credential = $who; LoadUserProfile = $true } }
+    $p = Start-Process cmd.exe "/c `"$PWD\lauf.cmd`"" -PassThru -WorkingDirectory $PWD @more
+    for ($i = 0; $i -lt 30 -and -not (Test-Path lauf.txt); $i++) { Start-Sleep -Milliseconds 500 }
+    $lage = Lage; if (-not $p.HasExited) { & taskkill /F /T /PID $p.Id *> $null }
+    $all = "$(Get-Content err.txt -Raw -ErrorAction Ignore)"; $code = "$(Get-Content lauf.txt -ErrorAction Ignore)"
+    "MESSUNG $wer | $(if ($all -match '[^\]\n]*0x[0-9A-Fa-f]{8}\)') { $Matches[0].Trim() } elseif ($code) { "$code$(($all -replace '\s+', ' ')[0..160] -join '')" } else { 'keine Bilder in 15 s' }) | $lage"
 }
+function Konto($name) { New-LocalUser $name -Password $secret | Out-Null; Add-LocalGroupMember -SID S-1-5-32-545 -Member $name; [pscredential]::new("$env:COMPUTERNAME\$name", $secret) }
 "MESSUNG Windows $([Environment]::OSVersion.Version) $((Get-CimInstance Win32_OperatingSystem).Caption)"
-$before = Get-Service | Where-Object Status -EQ Running | ForEach-Object Name
-"MESSUNG ohne Aenderung: $(Probe)"
-$new = Get-Service | Where-Object { $_.Status -eq 'Running' -and $_.Name -notin $before } | ForEach-Object Name
-"MESSUNG dadurch gestartet: $($new -join ', ')"
-$first = 'camsvc', 'CaptureService', 'StateRepository', 'AppXSvc', 'TokenBroker', 'UserManager', 'FrameServer', 'FrameServerMonitor', 'GraphicsPerfSvc', 'DispBrokerDesktopSvc', 'DisplayEnhancementService',
-    'ClipSVC', 'LicenseManager', 'InstallService', 'Appinfo', 'WpnService', 'cbdhsvc', 'BcastDVRUserService', 'DsSvc', 'TimeBrokerSvc', 'SystemEventsBroker', 'DevicesFlowUserSvc', 'SharedRealitySvc', 'perceptionsimulation', 'PushToInstall', 'WbioSrvc', 'SensorService', 'AppReadiness', 'PcaSvc', 'DPS', 'Themes', 'UxSms', 'CoreMessagingRegistrar'
-$skip = 'RpcSs|RpcEptMapper|DcomLaunch|LSM|SamSs|BrokerInfrastructure|Dhcp|Dnscache|nsi|netprofm|NlaSvc|mpssvc|BFE|EventLog|PlugPlay|Power|ProfSvc|gpsvc|CryptSvc|LanmanWorkstation|Winmgmt|Schedule|WinDefend|TrustedInstaller|actions|hosted|Azure|Guest|vmic|hv|Docker|provjob|WinRM|TermService|Kdc|Netlogon|iphlpsvc|WinHttp|KeyIso|Netman'
-$rest = Get-Service | Where-Object { $_.Name -notmatch $skip -and $_.Name -notin $first -and $_.StartType -ne 'Disabled' } | ForEach-Object Name
-$list = @($first + $rest); $clock = [Diagnostics.Stopwatch]::StartNew(); $tried = 0
-for ($i = $part; $i -lt $list.Count; $i += $of) {
-    if ($clock.Elapsed.TotalMinutes -gt 6) { "MESSUNG Zeit um bei $i von $($list.Count)"; break }
-    $s = Get-Service $list[$i] -ErrorAction Ignore; if (-not $s) { continue }
-    $mode = $s.StartType; $ran = $s.Status -eq 'Running'
-    & sc.exe config $s.Name start= disabled *> $null; if ($LASTEXITCODE -ne 0) { if ($list[$i] -in $first) { "MESSUNG $($s.Name) laesst sich nicht abschalten" }; continue }
-    if ($ran) { $stop = Start-Process sc.exe "stop $($s.Name)" -PassThru -NoNewWindow -RedirectStandardOutput nul.txt; [void]$stop.WaitForExit(3000); Start-Sleep -Milliseconds 400 }
-    $r = Probe; $tried++
-    if ($r -ne 'geht' -or $list[$i] -in $first) { "MESSUNG $($s.Name) aus ($mode, lief $ran, jetzt $((Get-Service $s.Name).Status)): $r" }
-    & sc.exe config $s.Name start= $(@{ Automatic = 'auto'; Manual = 'demand'; AutomaticDelayedStart = 'delayed-auto' }["$mode"] ?? 'demand') *> $null
-    if ($r -ne 'geht') { "MESSUNG   $($s.Name) wieder an, ohne Neustart: $(Probe)" }
-    if ($ran) { Start-Process sc.exe "start $($s.Name)" -NoNewWindow -Wait -RedirectStandardOutput nul.txt }
-}
-"MESSUNG fertig, $tried Dienste in $([int]$clock.Elapsed.TotalSeconds) s"
+Probe 'ich, Dienst an' $null
+$eins = Konto 'eins'; Probe 'Konto eins, angemeldet mit Dienst an' $eins
+"MESSUNG abschalten: $(& sc.exe config CaptureService start= disabled | Out-String)".Trim()
+Probe 'ich, Dienst erst danach aus' $null
+$zwei = Konto 'zwei'; Probe 'Konto zwei, angemeldet mit Dienst aus' $zwei
+"MESSUNG einschalten: $(& sc.exe config CaptureService start= demand | Out-String)".Trim()
+Probe 'Konto zwei, Dienst wieder an' $zwei
+Start-Sleep 8
+Probe 'Konto zwei, neu angemeldet' $zwei
+$drei = Konto 'drei'; Probe 'Konto drei, angemeldet mit Dienst wieder an' $drei
+$uhr.Kill()
