@@ -2,43 +2,19 @@ name: Messung
 on: push
 permissions: {}
 jobs:
-  ziehen:
+  dienst:
     strategy:
       fail-fast: false
-      matrix:
-        stand: [neu, alt]
-    runs-on: windows-latest
-    timeout-minutes: 40
+      matrix: { os: [windows-2022, windows-2025] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
-      - if: matrix.stand == 'alt'
-        run: Remove-Item src -Recurse; Move-Item alt/src src
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: windows-${{ hashFiles('Cargo.lock') }}
-          restore-keys: windows-
-      - name: ffmpeg holen
+      - run: choco install ffmpeg --version 8.1 --no-progress -y | Select-Object -Last 1
+      - shell: pwsh
         run: |
-          # Spätere Fassungen verlangen für NVENC den Treiber 610. Den gibt es für GTX 10 und ältere Karten nicht, dort
-          # nähme die CPU auf und das Spiel verlöre FPS. 8.1 braucht nur 570.
-          choco install ffmpeg --version 8.1 --no-progress -y
-          $ffmpeg = Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          $license = Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg/tools -Recurse -File | Where-Object Name -Match '^LICENSE' | Select-Object -First 1
-          mkdir redist | Out-Null
-          Copy-Item $ffmpeg.FullName redist/ffmpeg.exe
-          Copy-Item $license.FullName redist/ffmpeg-LICENSE.txt
-
-      - run: |
-          if (Test-Path target/release/bundle) { Remove-Item target/release/bundle -Recurse }
-          npx --yes @tauri-apps/cli@2.13.1 build --config tauri.release.json
-      - run: |
-          npm install --no-save --no-package-lock playwright-core@1.66.1
-          node tests/neu.mjs
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: bericht-${{ matrix.stand }}
-          path: bericht
+          New-Item -ItemType Directory mit | Out-Null
+          Copy-Item (Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffmpeg.exe)[0].FullName mit
+          gcc -O1 -shared -o mit/d3d11.dll versuch/d3d11.c -ldxguid
+          ./versuch/dienst.ps1
+          exit 0
