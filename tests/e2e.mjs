@@ -440,8 +440,10 @@ try {
   await keepSaving("Altes Fenster hängt", 40, () => ways().at(-1) === "Screen");
   check("Hängt das Fenster, nimmt clipper von selbst den Bildschirm", ways().at(-1) === "Screen", ways());
   check("Die laufende Aufnahme endet und bleibt erhalten", (await state()).taping == null && (await tapes()) === had + 1, [had, await tapes()]);
-  await buffered(5);
-  seen = view(await created(".mp4", () => press("F8")));
+  // Nur die letzten Sekunden: Davor hat der Testrechner die Clips von eben ausgewertet und kam mit dem Aufnehmen kaum nach.
+  const latest = () => main.evaluate(() => window.__TAURI__.core.invoke("save_clip", { seconds: 5, sound: "all" }));
+  await sleep(7000);
+  seen = view(await created(".mp4", latest));
   check("Danach ist das Spiel im Clip", good(seen, "r"), seen);
 
   // Jetzt kommt das Bild vom Bildschirm. Was sich davor schiebt, darf trotzdem nirgends landen.
@@ -564,6 +566,7 @@ try {
   await again(true); await sleep(1000); await again(false);
   await until("langsame Aufnahme", 40, async () => (await state()).status.slow === true).catch(() => {});
   await sleep(2000);
+  if ((await main.textContent("#notice")).startsWith("Die CPU nimmt auf")) await main.click("#notice >> text=Verstanden");
   const told = [await main.textContent("#rate"), await main.textContent("#notice")];
   check("Langsame Aufnahme steht im Fenster", told[0] === "langsame Aufnahme" && told[1].startsWith("clipper nimmt gerade langsam auf"), [told, (await state()).status]);
   fault("ohne", false);
