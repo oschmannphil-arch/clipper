@@ -532,7 +532,7 @@ impl Recorder {
         }
         let way = *self.way.lock().unwrap();
         // Der Bildschirm war nur flüssiger. Hängt er, ist das Fenster des Spiels wieder die bessere Wahl.
-        if way != WINDOW && self.smoothest.lock().unwrap().take_if(|(game, _)| *game == key(target)).is_some() {
+        if way != WINDOW && self.smoothest.lock().unwrap().take_if(|(game, label)| *game == key(target) && !label.starts_with(WINDOW)).is_some() {
             self.missed.lock().unwrap().retain(|missed| *missed != (target.pid, WINDOW));
         }
         let switched = self.next_way(target, way);
@@ -761,7 +761,7 @@ impl Recorder {
         while done.recv_timeout(Duration::from_secs(2)) == Err(RecvTimeoutError::Timeout) {
             let rate = self.rate.load(Ordering::Relaxed);
             let low = rate > 0 && rate * 4 < settings.fps * 3 && sources::in_front(target) && self.taping_seconds().is_none();
-            poor = if low { poor + 1 } else { poor.saturating_sub(1) };
+            poor = if low { (poor + 1).min(5) } else { poor.saturating_sub(1) };
             if poor < 5 {
                 continue;
             }
