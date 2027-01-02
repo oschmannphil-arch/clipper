@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Serialize;
 
 use crate::audio::Hub;
-use crate::capture::{self, DetectError, WINDOW};
+use crate::capture::{self, DetectError, Pace, WINDOW};
 use crate::moments::{self, Report};
 use crate::ring::{Chunk, PACKET, Ring, is_video, starts_keyframe, starts_picture};
 use crate::settings::{Encoder, Settings, Source};
@@ -83,12 +83,32 @@ pub struct Blocked {
     ticked: Vec<String>,
 }
 
+/// Um wie viel `other` flüssiger ist als `now`, jeweils gemessen an der Aufnahme daneben. `None`, wenn es sich nicht lohnt:
+/// Ein Wechsel leert den Puffer, also muss der Vorsprung deutlich sein und in jeder Runde bestehen.
+fn lead(now: &[Pace], other: &[Pace]) -> Option<f64> {
+    let share = |pace: &Pace| pace.own / pace.beside.max(1.0);
+    if now.len() != other.len() || now.iter().chain(other).any(|pace| pace.own == 0.0) {
+        return None;
+    }
+    let lead = other.iter().map(share).sum::<f64>() / now.iter().map(share).sum::<f64>();
+    (lead > 1.2 && now.iter().zip(other).all(|(now, other)| share(other) > share(now))).then_some(lead)
+}
+
+/// Ein laufendes Spiel. Beim ganzen Bildschirm als Quelle gibt es keinen Prozess dazu.
+type Key = (Option<u32>, Option<String>);
+
+fn key(target: &Target) -> Key {
+    (target.pid, target.game.clone())
+}
+
 pub struct Recorder {
     pub settings: Arc<Mutex<Settings>>,
     pub status: Mutex<Status>,
     pub ring: Mutex<Ring>,
     /// Bilder pro Sekunde, die gerade wirklich ankommen.
     pub rate: AtomicU32,
+    /// Zählt alle aufgenommenen Bilder, zum Vergleichen.
+    pictures: AtomicU32,
     paused: AtomicBool,
     target: Mutex<Option<Target>>,
     /// Wo das gerade liegt. Verschieben startet die Aufnahme nicht neu, `target` weiß davon also nichts.
@@ -104,6 +124,10 @@ pub struct Recorder {
     missed: Mutex<Vec<(Option<u32>, &'static str)>>,
     /// Der Weg, auf dem gerade aufgenommen wird.
     way: Mutex<&'static str>,
+    /// Spiel und Variante, die dort beim Vergleich die meisten Bilder schaffte.
+    smoothest: Mutex<Option<(Key, String)>>,
+    /// Spiel, für das zuletzt verglichen wurde, ab wann es wieder darf und die Pause danach.
+    compared: Mutex<Option<(Key, Instant, Duration)>>,
     /// Hält, wer gerade umschaltet. F8 und die Wache können denselben Hänger zugleich bemerken.
     switching: Mutex<()>,
     /// Wann zuletzt ein hängendes Bild auffiel. Was davor aus dem Puffer kam, ist verdächtig, auch wenn es inzwischen wieder läuft.
@@ -129,6 +153,7 @@ impl Recorder {
             settings: Arc::new(Mutex::new(settings)),
             status: Mutex::new(Status::Starting),
             rate: AtomicU32::new(0),
+            pictures: AtomicU32::new(0),
             paused: AtomicBool::new(false),
             target: Mutex::new(None),
             epoch: AtomicU64::new(0),
@@ -138,6 +163,8 @@ impl Recorder {
             blocked: Mutex::new(None),
             missed: Mutex::new(Vec::new()),
             way: Mutex::new(""),
+            smoothest: Mutex::new(None),
+            compared: Mutex::new(None),
             switching: Mutex::new(()),
             lost_at: Mutex::new(None),
             place: Mutex::default(),
@@ -518,6 +545,10 @@ impl Recorder {
             tape.picture = if tape.picture == Picture::Unchecked && short { Picture::Wrong } else { Picture::Stuck };
         }
         let way = *self.way.lock().unwrap();
+        // Der Bildschirm war nur flüssiger. Hängt er, ist das Fenster des Spiels wieder die bessere Wahl.
+        if way != WINDOW && self.smoothest.lock().unwrap().take_if(|(game, label)| *game == key(target) && !label.starts_with(WINDOW)).is_some() {
+            self.missed.lock().unwrap().retain(|missed| *missed != (target.pid, WINDOW));
+        }
         let switched = self.next_way(target, way);
         self.ring.lock().unwrap().clear();
         let game = target.game.as_deref().unwrap_or_default();
@@ -650,7 +681,10 @@ impl Recorder {
             let skip: Vec<&str> = self.missed.lock().unwrap().iter().filter(|(pid, _)| *pid == target.pid).map(|(_, way)| *way).collect();
             // Ging es schon einmal schnell, lohnt es sich, kurz darauf zu warten.
             let hurry = known.is_empty() || misses > 1;
-            match capture::detect(&settings, &target, &mut known, &skip, hurry, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
+            // Gilt nur für dieses Spiel: Für andere ist meist ein sparsamerer Weg flüssig genug.
+            let mut smoothest: Vec<String> = self.smoothest.lock().unwrap().iter().filter(|(game, _)| *game == key(&target)).map(|(_, label)| label.clone()).collect();
+            let known = if smoothest.is_empty() { &mut known } else { &mut smoothest };
+            match capture::detect(&settings, &target, known, &skip, hurry, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
                 Ok(video) => {
                     misses = 0;
                     slow = if video.slow() { slow + 1 } else { 0 };
@@ -659,9 +693,14 @@ impl Recorder {
                     let result = std::thread::scope(|scope| {
                         let (_running, stopped) = channel();
                         let (_recording, done) = channel();
+                        let (_playing, ended) = channel();
                         let (target, settings, skip) = (&target, &settings, &skip);
                         if let Some(game) = &target.game {
                             scope.spawn(move || self.watch_picture(target, game, epoch, &stopped));
+                            if slow == 0 && video.encoder != Encoder::Cpu {
+                                let video = &video;
+                                scope.spawn(move || self.watch_pace(video, settings, target, epoch, &ended));
+                            }
                         }
                         if slow > 0 {
                             let pause = Duration::from_secs(30) * 2u32.pow((slow - 1).min(4));
@@ -694,12 +733,14 @@ impl Recorder {
                     // Beim Laden eines Spiels ist der PC oft so beschäftigt, dass es nicht gleich klappt. Und am Sperrbildschirm
                     // geht gar nichts, das liegt nicht am Spiel. Beim Bildschirm kommt danach der langsame Weg dran.
                     misses += 1;
-                    if misses > 2 && matches!(target.grab, Grab::Window { .. }) && sources::in_front(&target) && self.next_way(&target, WINDOW) {
+                    // Ein Spiel, das gerade erst startet, braucht etwas. Ohne den Dienst klappt es mit Fenstern dagegen nie.
+                    let hopeless = misses > 4 || sources::capture_service() != sources::CaptureService::On;
+                    if hopeless && matches!(target.grab, Grab::Window { .. }) && sources::in_front(&target) && self.next_way(&target, WINDOW) {
                         misses = 0;
                         continue;
                     }
                     self.set(Status::Failed { message: t("Der Bildschirm lässt sich gerade nicht aufnehmen.", "The screen can't be recorded right now.").into() });
-                    self.wait(epoch, Duration::from_secs(if misses > 2 { 5 } else { 1 }));
+                    self.wait(epoch, Duration::from_secs(if misses > 4 { 5 } else { 1 }));
                 }
             }
         }
@@ -729,6 +770,108 @@ impl Recorder {
         }
     }
 
+    /// Kommen in einem Spiel länger zu wenige Bilder an, vergleicht das hier alle schnellen Varianten und nimmt die flüssigste.
+    /// Welche das ist, hängt von Grafikkarte, Treiber und Spiel ab und lässt sich nur dort messen.
+    fn watch_pace(&self, video: &capture::Video, settings: &Settings, target: &Target, epoch: u64, done: &Receiver<()>) {
+        let mut poor = 0u32;
+        while done.recv_timeout(Duration::from_secs(2)) == Err(RecvTimeoutError::Timeout) {
+            let rate = self.rate.load(Ordering::Relaxed);
+            let low = rate > 0 && rate * 4 < settings.fps * 3 && sources::in_front(target) && self.taping_seconds().is_none();
+            poor = if low { (poor + 1).min(5) } else { poor.saturating_sub(1) };
+            if poor < 5 {
+                continue;
+            }
+            let last = self.compared.lock().unwrap().clone().filter(|(game, ..)| *game == key(target));
+            if last.as_ref().is_some_and(|(_, next, _)| Instant::now() < *next) {
+                continue;
+            }
+            poor = 0;
+            let over = || self.epoch.load(Ordering::Relaxed) != epoch || done.try_recv() == Err(TryRecvError::Disconnected);
+            let found = self.smoother(video, settings, target, &over);
+            if over() {
+                return;
+            }
+            // Vielleicht lud das Spiel nur. Läuft es selbst so langsam, hilft kein anderer Weg, also immer seltener.
+            let pause = last.map_or(Duration::from_secs(120), |(.., pause)| (pause * 2).min(Duration::from_secs(1800)));
+            *self.compared.lock().unwrap() = Some((key(target), Instant::now() + pause, pause));
+            let Some((next, label)) = found else { continue };
+            loop {
+                while self.taping_seconds().is_some() {
+                    if done.recv_timeout(Duration::from_secs(1)) != Err(RecvTimeoutError::Timeout) {
+                        return;
+                    }
+                }
+                // Der Puffer beginnt gleich neu. Ein Auto-Clip muss vorher fertig sein.
+                let _ = self.reports.send(Report::Over(Instant::now()));
+                if done.recv_timeout(moments::AFTER + Duration::from_secs(2)) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+                let _one_at_a_time = self.switching.lock().unwrap();
+                if over() {
+                    return;
+                }
+                if self.taping_seconds().is_none() {
+                    capture::log(&format!("Nimmt ab jetzt die flüssigste Variante: {label}"));
+                    *self.smoothest.lock().unwrap() = Some((key(target), label));
+                    if next.grab == target.grab {
+                        self.interrupt();
+                    } else {
+                        self.next_way(target, WINDOW);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Sucht eine deutlich flüssigere Variante. Alle Messwerte stehen im Protokoll.
+    fn smoother(&self, video: &capture::Video, settings: &Settings, target: &Target, over: &dyn Fn() -> bool) -> Option<(Target, String)> {
+        let source = self.pace(target, video, settings, false, over);
+        capture::log(&format!("Vergleich: nur die Quelle von {} schafft {:.0}, die Aufnahme daneben {:.0} von {}", video.label, source.own, source.beside, settings.fps));
+        let place = *self.place.lock().unwrap();
+        let screen = sources::screen_behind(&Target { rect: place, ..target.clone() });
+        let missed = self.missed.lock().unwrap().clone();
+        // Vom Bildschirm käme auch mit, was vor dem Spiel liegt. Er ist erst dran, wenn es aus dem Fenster nicht flüssiger geht.
+        [Some(target.clone()), screen].into_iter().flatten().find_map(|from| {
+            let mut others = capture::fast(settings, &from, video.encoder);
+            others.retain(|other| other.label != video.label && !missed.contains(&(from.pid, other.way)));
+            self.compare(video, target, &others, &from, settings, over).map(|label| (from, label))
+        })
+    }
+
+    /// Misst alle reihum und mehrmals. Was ein Spiel der Grafikkarte übrig lässt, schwankt von Sekunde zu Sekunde aufs Doppelte,
+    /// deshalb zählt nur, wie sich jede Variante gegen die Aufnahme schlägt, die gerade daneben läuft.
+    fn compare(&self, video: &capture::Video, target: &Target, others: &[capture::Video], from: &Target, settings: &Settings, over: &dyn Fn() -> bool) -> Option<String> {
+        if others.is_empty() {
+            return None;
+        }
+        let mut now = Vec::new();
+        let mut paces = vec![Vec::<Pace>::new(); others.len()];
+        for _ in 0..3 {
+            now.push(self.pace(target, video, settings, true, over));
+            for (other, paces) in others.iter().zip(&mut paces) {
+                // Geht eine Variante gar nicht, braucht es keinen zweiten Versuch.
+                if paces.last().is_none_or(|pace| pace.own > 0.0) {
+                    paces.push(self.pace(from, other, settings, true, over));
+                }
+            }
+            if over() || now.iter().any(|pace| pace.own == 0.0) {
+                return None;
+            }
+        }
+        for (video, paces) in std::iter::once((video, &now)).chain(others.iter().zip(&paces)) {
+            let list: Vec<String> = paces.iter().map(|pace| format!("{:.0} neben {:.0}", pace.own, pace.beside)).collect();
+            capture::log(&format!("Vergleich: {} schafft {} von {}", video.label, list.join(", "), settings.fps));
+        }
+        let leads = others.iter().zip(&paces).filter_map(|(other, paces)| Some((lead(&now, paces)?, other.label.clone())));
+        leads.max_by(|(a, _), (b, _)| a.total_cmp(b)).map(|(_, label)| label)
+    }
+
+    fn pace(&self, target: &Target, video: &capture::Video, settings: &Settings, encode: bool, over: &dyn Fn() -> bool) -> Pace {
+        let (_, height) = capture::output_size(target.rect, settings.resolution);
+        capture::pace(video, settings, height, encode, &|| self.pictures.load(Ordering::Relaxed), over)
+    }
+
     fn record(&self, video: &capture::Video, settings: &Settings, target: &Target, epoch: u64) -> std::io::Result<()> {
         let (width, height) = capture::output_size(target.rect, settings.resolution);
         let (mut child, start) = capture::spawn(video, settings, height)?;
@@ -743,6 +886,7 @@ impl Recorder {
         // Seit wann etwas vor dem Spiel liegt. So lange steht das Bild, und der Ton einer Aufnahme läuft weiter.
         let mut dropped: Option<Instant> = None;
         let (mut frames, mut since) = (0, Instant::now());
+        let (mut last, mut longest) = (None::<Instant>, Duration::ZERO);
         let (mut recent, mut tick) = (0, Instant::now());
         capture::read_packets(out, |packet| {
             if self.epoch.load(Ordering::Relaxed) != epoch {
@@ -750,7 +894,17 @@ impl Recorder {
             }
             if starts_picture(packet) {
                 picture();
+                match last.replace(Instant::now()) {
+                    Some(last) => longest = longest.max(last.elapsed()),
+                    #[cfg(windows)]
+                    None if !video.slow() => {
+                        let high = self.child.lock().unwrap().as_ref().is_some_and(capture::prefer);
+                        capture::log(&format!("Vorrang auf der Grafikkarte: {}", if high { "ja" } else { "nein" }));
+                    }
+                    None => {}
+                }
                 frames += 1;
+                self.pictures.fetch_add(1, Ordering::Relaxed);
                 recent += 1;
             }
             if tick.elapsed() > Duration::from_secs(2) {
@@ -759,8 +913,8 @@ impl Recorder {
             }
             if since.elapsed() > Duration::from_secs(60) {
                 let copies = if video.slow() { ", viele davon Kopien" } else { "" };
-                capture::log(&format!("{:.0} von {} Bildern pro Sekunde{copies}", frames as f64 / since.elapsed().as_secs_f64(), settings.fps));
-                (frames, since) = (0, Instant::now());
+                capture::log(&format!("{:.0} von {} Bildern pro Sekunde{copies}, längste Lücke {} ms", frames as f64 / since.elapsed().as_secs_f64(), settings.fps, longest.as_millis()));
+                (frames, since, longest) = (0, Instant::now(), Duration::ZERO);
             }
             let covered = self.covered.load(Ordering::Relaxed);
             if (self.cut_off.swap(false, Ordering::Relaxed) || covered) && dropped.is_none() {
@@ -991,6 +1145,37 @@ mod tests {
         // Ein anderes Spiel fängt wieder beim besten Weg an, dieses hier nicht.
         recorder.retarget(Some(game(Grab::Screen { handle: 1, primary: true }, 9, "Anderes")));
         assert_eq!(recorder.missed.lock().unwrap().len(), 1);
+    }
+
+    /// Die Zahlen der ersten beiden Fälle stammen von einem PC, auf dem Marvel Rivals die Grafikkarte auslastete.
+    #[test]
+    fn only_a_steady_lead_counts() {
+        let paces = |list: &[(f64, f64)]| list.iter().map(|&(own, beside)| Pace { own, beside }).collect::<Vec<_>>();
+        // Derselbe Weg schaffte erst 27, dann 53, weil das Spiel gerade leichter war. Der andere ist nicht besser.
+        let now = paces(&[(27.0, 24.0), (53.0, 39.0), (26.0, 21.0)]);
+        assert_eq!(lead(&now, &paces(&[(31.0, 24.0), (54.0, 45.0), (30.0, 23.0)])), None);
+        // In der Summe weit vorn, aber nur wegen einer einzigen Runde
+        assert_eq!(lead(&now, &paces(&[(60.0, 20.0), (40.0, 39.0), (20.0, 21.0)])), None);
+        // Mal mehr, mal weniger Bilder, aber immer deutlich mehr als daneben
+        assert!(lead(&now, &paces(&[(44.0, 22.0), (59.0, 30.0), (40.0, 19.0)])).is_some_and(|lead| lead > 1.5));
+        // Eine Variante, die nicht geht, und eine laufende, die sich nicht noch einmal öffnen lässt
+        assert_eq!(lead(&now, &paces(&[(0.0, 24.0)])), None);
+        assert_eq!(lead(&paces(&[(0.0, 24.0); 3]), &paces(&[(44.0, 22.0); 3])), None);
+    }
+
+    /// Nahm clipper den Bildschirm nur, weil er flüssiger war, geht es nach einem Hänger wieder aus dem Fenster.
+    #[test]
+    fn a_hang_on_the_smoothest_way_frees_the_window_again() {
+        for (chosen, left) in [(8, vec![(Some(8), "gfx")]), (9, vec![(Some(8), WINDOW), (Some(8), "gfx")])] {
+            let recorder = Recorder::new(Settings { overlay: false, ..Settings::default() }, std::sync::mpsc::channel().0, |_| {});
+            let target = game(Grab::Screen { handle: 1, primary: true }, 8, "Spiel");
+            recorder.retarget(Some(target.clone()));
+            *recorder.way.lock().unwrap() = "gfx";
+            recorder.missed.lock().unwrap().push((Some(8), WINDOW));
+            *recorder.smoothest.lock().unwrap() = Some(((Some(chosen), Some("Spiel".into())), "gfx/Nvenc/gpu".into()));
+            recorder.lost(&target, recorder.epoch.load(Ordering::Relaxed));
+            assert_eq!(*recorder.missed.lock().unwrap(), left);
+        }
     }
 
     #[test]

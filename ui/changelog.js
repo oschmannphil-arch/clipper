@@ -2,8 +2,10 @@
 export default [
   { version: "1.6.1", changes: [
     "Ruckelt eine Aufnahme, vergleicht clipper die Aufnahmewege jetzt verlässlich: mehrmals abwechselnd und gegen die laufende Aufnahme. Vorher konnte eine leichtere Stelle im Spiel das Ergebnis verfälschen.",
+    "Bleibt das Bild eines Spiels ganz stehen, merkt clipper das im ungünstigsten Fall etwa 20 Sekunden früher.",
   ], en: [
     "If a recording stutters, clipper now compares the ways of recording reliably: several times in turn and against the running recording. Before, an easier moment in the game could distort the result.",
+    "If the picture of a game stops completely, clipper notices about 20 seconds sooner in the worst case.",
   ] },
   { version: "1.6.0", changes: [
     "Neue Stufe „Stark“ gegen Geräusche am Mikrofon: Tastatur und Maus sind jetzt auch dann viel leiser, wenn du gerade sprichst. Sie braucht etwa 45 MB RAM mehr und ist nur an, wenn du sie auswählst.",

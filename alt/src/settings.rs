@@ -100,6 +100,8 @@ pub struct Audio {
     /// Leer = Mikrofon ist immer offen.
     pub push_to_talk: String,
     pub noise_suppression: bool,
+    /// Mit dem großen Filter: hält auch beim Sprechen Tastatur und Maus draußen, braucht aber mehr RAM und CPU.
+    pub strong_suppression: bool,
 }
 
 impl Default for Audio {
@@ -115,6 +117,7 @@ impl Default for Audio {
             discord_volume: 1.0,
             push_to_talk: String::new(),
             noise_suppression: false,
+            strong_suppression: false,
         }
     }
 }

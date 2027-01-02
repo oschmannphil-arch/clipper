@@ -38,6 +38,7 @@ use moments::Moment;
 use recorder::{Blocked, FinishedTape, Picture, Recorder, Status};
 use settings::{Encoder, Settings, Sound, Source, Theme};
 use sight::Content;
+use sources::CaptureService;
 use text::{say, t};
 
 /// Startparameter beim Autostart: gleich in den Infobereich.
@@ -60,6 +61,7 @@ struct App {
     suggestion: Mutex<Option<Outcome<Suggestion>>>,
     /// Clip, den die Oberfläche als Nächstes zum Bearbeiten öffnen soll.
     open: Mutex<Option<String>>,
+    capture_service: Mutex<CaptureService>,
 }
 
 impl App {
@@ -87,6 +89,7 @@ struct View {
     active: Settings,
     taken: Vec<String>,
     blocked: Option<Blocked>,
+    capture_service: CaptureService,
     /// Bitrate in kbit/s inklusive Ton, für die Schätzung von Dateigröße und Speicherbedarf.
     kbit: u32,
     /// `None`, solange noch gesucht wird.
@@ -123,6 +126,7 @@ fn state(app: State<App>) -> View {
         active,
         taken: app.taken.lock().unwrap().clone(),
         blocked: app.recorder.blocked.lock().unwrap().clone(),
+        capture_service: *app.capture_service.lock().unwrap(),
         encoders: app.hardware.lock().unwrap().clone(),
         update: app.update.lock().unwrap().clone(),
         version: env!("CARGO_PKG_VERSION"),
@@ -303,6 +307,15 @@ fn toggle_buffer(handle: &AppHandle) {
 #[tauri::command]
 fn untick(app: State<App>) -> Outcome<()> {
     app.recorder.untick().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn enable_capture_service(app: State<App>) -> Outcome<()> {
+    if !sources::enable_capture_service() {
+        return Err(t("Windows hat das nicht erlaubt. Klick noch einmal und bestätige die Frage von Windows.", "Windows didn't allow that. Click again and confirm the question from Windows.").into());
+    }
+    *app.capture_service.lock().unwrap() = CaptureService::Restart;
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -734,7 +747,8 @@ fn open_folder(app: State<App>) -> Outcome {
 
 #[tauri::command(async)]
 fn open_log(app: State<App>) -> Outcome {
-    tauri_plugin_opener::open_path(&app.log_file, None::<&str>).map_err(|e| e.to_string())
+    // Für .log ist auf vielen PCs kein Programm eingestellt.
+    tauri_plugin_opener::open_path(&app.log_file, cfg!(windows).then_some("notepad")).map_err(|e| e.to_string())
 }
 
 // ---------- Updates ----------
@@ -968,11 +982,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let handle = cut.clone();
         std::thread::spawn(move || store_tape(&handle, tape));
     }));
+    let capture_service = sources::capture_service();
+    capture::log(&format!("CaptureService: {capture_service:?}"));
     app.manage(App {
         recorder: recorder.clone(),
         settings_file,
         log_file,
         taken: Mutex::new(taken),
+        capture_service: Mutex::new(capture_service),
         hardware: Mutex::new(None),
         saving: Mutex::new(()),
         job: Mutex::new(None),
@@ -1054,7 +1071,7 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            state, choices, set_settings, set_paused, untick, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
+            state, choices, set_settings, set_paused, untick, enable_capture_service, pick_folder, pick_music, save_clip, screenshot, record, list_clips,
             rename_clip, describe_clips, drag_clips, delete_clips, show_clip, copy_clip, upload_clip, still, clip_info, export,
             cancel_export, open_folder, open_log, check_update, install_update, set_editing, suggest, take_open
         ])
