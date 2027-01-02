@@ -1,6 +1,6 @@
 [package]
 name = "clipper"
-version = "1.5.9"
+version = "1.6.0"
 repository = "https://github.com/oschmannphil-arch/clipper"
 edition = "2024"
 
@@ -11,6 +11,9 @@ tauri-build = "2"
 arboard = { version = "3.7", default-features = false }
 chrono = "0.4.46"
 nnnoiseless = { version = "0.5.2", default-features = false }
+# Nicht auf crates.io: Die Fassung dort kann nur trainieren. Das Modell steckt mit im Programm.
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", tag = "v0.5.6", default-features = false, features = ["tract", "default-model"] }
+ndarray = "0.15"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
 sha2 = "0.11"

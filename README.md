@@ -101,6 +101,8 @@ Linux dient nur zum Entwickeln (X11, PulseAudio, `x11-utils`, `libwebkit2gtk-4.1
 
 ## Lizenzen
 
+Starker Rauschfilter: [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) von Hendrik Schröter (MIT oder Apache 2.0), samt Modell.
+
 Vergleichsbilder für Marvel Rivals: aus RivalsVidMaker (MIT, siehe `assets/rivals.txt`).
 
 Schrift: Bricolage Grotesque (SIL Open Font License, siehe `ui/font-LICENSE.txt`). Der Installer enthält

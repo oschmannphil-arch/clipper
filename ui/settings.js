@@ -337,8 +337,10 @@ function draw() {
       ...(a.mic_on ? [
         select(t("Mikrofon"), [["", t("Standard")], ...choices.microphones.map((n) => [n, n])], a.mic, (mic) => changeAudio({ mic })),
         volume(t("Lautstärke Mikrofon"), a.mic_volume, (mic_volume) => changeAudio({ mic_volume })),
-        toggle(t("Rauschen und Tastatur unterdrücken"), a.noise_suppression, (noise_suppression) => changeAudio({ noise_suppression }),
-          t("Das Mikrofon geht nur auf, wenn du sprichst. Sehr leises Sprechen kann dabei wegfallen.")),
+        select(t("Rauschen und Tastatur unterdrücken"), [["off", t("Aus")], ["normal", t("Normal")], ["strong", t("Stark")]],
+          !a.noise_suppression ? "off" : a.strong_suppression ? "strong" : "normal",
+          (level) => changeAudio({ noise_suppression: level !== "off", strong_suppression: level === "strong" }),
+          t("Das Mikrofon geht nur auf, wenn du sprichst. Sehr leises Sprechen kann dabei wegfallen. „Stark“ hält Tastatur und Maus auch beim Sprechen draußen und braucht etwa 45 MB RAM mehr.")),
         optionalKey("Push-to-Talk", a.push_to_talk, (push_to_talk) => changeAudio({ push_to_talk }), { single: true }, t("Ohne Taste ist das Mikrofon immer offen.")),
       ] : [])),
     section(t("Meldungen"),

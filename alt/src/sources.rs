@@ -23,6 +23,26 @@ pub enum Grab {
     Exclusive,
 }
 
+/// Der Windows-Dienst „CaptureService“, ohne den es ab Windows 11 keine flüssige Aufnahme gibt. Optimierungs-Tools schalten ihn gern ab.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureService {
+    On,
+    Off,
+    /// Eingeschaltet, aber das gilt erst nach einem Neustart.
+    Restart,
+}
+
+/// `start` ist der Starttyp der Vorlage, `own` der des Dienstes, den Windows beim Anmelden daraus macht. 4 heißt abgeschaltet.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn service_state(start: Option<u32>, own: Option<u32>) -> CaptureService {
+    match (start, own) {
+        (Some(4), _) => CaptureService::Off,
+        (_, Some(4)) => CaptureService::Restart,
+        _ => CaptureService::On,
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Monitor {
     pub name: String,
@@ -251,6 +271,16 @@ mod tests {
 
     /// Ein Fenster auf dem zweiten Bildschirm: Ausgeschnitten wird vom Rand dieses Bildschirms aus.
     #[test]
+    fn service_needs_a_restart_until_the_next_sign_in() {
+        assert_eq!(service_state(Some(4), Some(4)), CaptureService::Off);
+        assert_eq!(service_state(Some(4), Some(3)), CaptureService::Off);
+        assert_eq!(service_state(Some(3), Some(4)), CaptureService::Restart);
+        assert_eq!(service_state(Some(3), Some(3)), CaptureService::On);
+        // Den Dienst gibt es nicht, oder er ist nicht lesbar: kein falscher Alarm
+        assert_eq!(service_state(None, None), CaptureService::On);
+    }
+
+    #[test]
     fn a_window_is_cut_out_of_its_own_display() {
         let window = |x, y, w, h| Target { grab: Grab::Window { handle: 5 }, rect: Rect { x, y, w, h }, pid: Some(7), game: Some("Spiel".into()) };
         let second = Monitor { name: String::new(), rect: Rect { x: 2560, y: -100, w: 1920, h: 1080 }, primary: false, handle: 2 };
@@ -295,7 +325,7 @@ mod tests {
 
 #[cfg(windows)]
 pub use platform::is_key_down;
-pub use platform::{BORDERLESS_WINDOW_CAPTURE, documents, glance, monitors, optimize, refresh_rate, steam_folder, unoptimized, windows};
+pub use platform::{BORDERLESS_WINDOW_CAPTURE, capture_service, documents, enable_capture_service, glance, monitors, optimize, refresh_rate, steam_folder, unoptimized, windows};
 
 #[cfg(windows)]
 #[allow(non_snake_case)]
@@ -312,19 +342,20 @@ mod platform {
         MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt,
     };
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegEnumValueW, RegGetValueW,
-        RegOpenKeyExW, RegSetKeyValueW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegEnumKeyExW,
+        RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
     };
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GWL_EXSTYLE, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SW_HIDE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_EX_TRANSPARENT,
     };
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::core::{PCWSTR, w};
 
-    use super::{GHOST, Monitor, Rect, UNOPTIMIZED, Window, inherits, say, untick};
+    use super::{CaptureService, GHOST, Monitor, Rect, UNOPTIMIZED, Window, inherits, say, service_state, untick};
 
     fn rect(r: RECT) -> Rect {
         Rect { x: r.left, y: r.top, w: (r.right - r.left).max(0) as u32, h: (r.bottom - r.top).max(0) as u32 }
@@ -400,6 +431,53 @@ mod platform {
             }
         }
         Ok(())
+    }
+
+    const SERVICES: &str = "SYSTEM\\CurrentControlSet\\Services";
+
+    fn start_type(service: &str) -> Option<u32> {
+        let key: Vec<u16> = format!("{SERVICES}\\{service}\0").encode_utf16().collect();
+        let (mut start, mut size) = (0u32, 4u32);
+        let result = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), w!("Start"), RRF_RT_REG_DWORD, null_mut(), (&raw mut start).cast(), &mut size) };
+        (result == 0).then_some(start)
+    }
+
+    pub fn capture_service() -> CaptureService {
+        if !BORDERLESS_WINDOW_CAPTURE() {
+            return CaptureService::On;
+        }
+        let mut own = None;
+        unsafe {
+            let path: Vec<u16> = format!("{SERVICES}\0").encode_utf16().collect();
+            let mut key: HKEY = null_mut();
+            if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key) == 0 {
+                for index in 0.. {
+                    let mut name = [0u16; 256];
+                    let mut size = name.len() as u32;
+                    if RegEnumKeyExW(key, index, name.as_mut_ptr(), &mut size, null_mut(), null_mut(), null_mut(), null_mut()) != 0 {
+                        break;
+                    }
+                    let name = text(&name);
+                    // Dahinter steht eine Nummer, die bei jeder Anmeldung anders ist.
+                    if name.starts_with("CaptureService_") {
+                        // Von früheren Anmeldungen kann noch ein alter Eintrag übrig sein, einer, der an ist, reicht.
+                        own = own.filter(|start| *start != 4).or_else(|| start_type(&name));
+                    }
+                }
+                RegCloseKey(key);
+            }
+        }
+        service_state(start_type("CaptureService"), own)
+    }
+
+    /// Windows fragt dabei nach Administratorrechten. Den Dienst des angemeldeten Benutzers kann niemand ändern, daher der Neustart.
+    pub fn enable_capture_service() -> bool {
+        let done = unsafe { ShellExecuteW(null_mut(), w!("runas"), w!("sc.exe"), w!("config CaptureService start= demand"), null_mut(), SW_HIDE) };
+        done as isize > 32
+            && (0..50).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                start_type("CaptureService") != Some(4)
+            })
     }
 
     /// Ab Windows 11 lässt sich der gelbe Aufnahmerahmen abschalten.
@@ -621,6 +699,14 @@ mod platform {
 
     pub fn refresh_rate(_: &Monitor) -> u32 {
         60
+    }
+
+    pub fn capture_service() -> super::CaptureService {
+        super::CaptureService::On
+    }
+
+    pub fn enable_capture_service() -> bool {
+        false
     }
 
     pub fn windows() -> Vec<Window> {

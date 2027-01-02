@@ -181,11 +181,13 @@ fn windows_inputs(target: &Target, size: (u32, u32), fps: u32, gdi: Input) -> Ve
     let edges = cut.map(|[left, top, right, bottom]| format!(":crop_left={left}:crop_top={top}:crop_right={right}:crop_bottom={bottom}"));
     let mut list = vec![gfx("gfx", format!("hmonitor={handle}{}", edges.unwrap_or_default()))];
     if primary {
-        // Im eigenen Takt schläft ddagrab, unter Windows bis zu 16 ms zu lang, und Bilder kommen doppelt.
-        // So schnell und ohne `dup_frames` wartet es dagegen auf jedes neue Bild von Windows.
+        // ddagrab schläft zwischen den Bildern, unter Windows bis zu 16 ms zu lang. Mehr als verlangt gleicht das aus, und
+        // `dup_frames=0` wartet auf ein neues Bild. Bei 500 kopiert es aber jedes Bild des Monitors zweimal, bei 360 Hz
+        // also 700 Mal pro Sekunde, und das lastet die Grafikkarte neben dem Spiel aus. Über 60 geht es nicht ohne.
+        let rate = if fps > 60 { 500 } else { fps * 5 / 2 };
         // shortcut: Steht auf dem Bildschirm alles still, bleiben das letzte Bild und der Ton danach bis zur nächsten Änderung in ffmpeg.
         let part = cut.map(|[x, y, ..]| format!(":offset_x={x}:offset_y={y}:video_size={}x{}", target.rect.w, target.rect.h));
-        let args = format!("-r {fps} -f lavfi -i ddagrab=framerate=500:dup_frames=0{}", part.unwrap_or_default());
+        let args = format!("-r {fps} -f lavfi -i ddagrab=framerate={rate}:dup_frames=0{}", part.unwrap_or_default());
         let dda = Input { label: "dda", args, gpu: true, scale, steady: false };
         // gfxcapture verkleinert gleich selbst, malt unter Windows 10 aber einen gelben Rahmen.
         list.insert(usize::from(scale || crate::sources::BORDERLESS_WINDOW_CAPTURE()), dda);
@@ -537,7 +539,7 @@ mod tests {
         let second = list(Grab::Area { handle: 2, primary: false, crop });
         assert_eq!((second[0].0, second[1].0), ("gfx", SLOW));
         assert!(second[0].1.contains("hmonitor=2:crop_left=100:crop_top=100:crop_right=540:crop_bottom=260:max_framerate=120:width=1280:height=720"), "{}", second[0].1);
-        assert!(list(Grab::Area { handle: 1, primary: true, crop })[1].1.ends_with(":offset_x=100:offset_y=100:video_size=1280x720"));
+        assert!(list(Grab::Area { handle: 1, primary: true, crop })[1].1.ends_with("ddagrab=framerate=150:dup_frames=0:offset_x=100:offset_y=100:video_size=1280x720"));
     }
 
     #[test]

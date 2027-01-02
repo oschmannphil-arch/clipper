@@ -57,8 +57,15 @@ const kill = (name) => spawnSync("taskkill", ["/F", "/IM", `${name}.exe`]);
 
 function files(kind = ".mp4") {
   if (!fs.existsSync(clips)) return [];
-  return fs.readdirSync(clips, { recursive: true }).filter((f) => f.endsWith(kind) && !f.startsWith("."))
-    .map((f) => path.join(clips, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  for (let tries = 5; ; tries--) {
+    try {
+      return fs.readdirSync(clips, { recursive: true }).filter((f) => f.endsWith(kind) && !f.startsWith("."))
+        .map((f) => path.join(clips, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    } catch (e) {
+      // clipper räumt seinen Arbeitsordner vielleicht gerade weg.
+      if (e.code !== "ENOENT" || !tries) throw e;
+    }
+  }
 }
 /** Wartet auf eine neue Datei, während `action` läuft. */
 async function created(kind, action, seconds = 40) {

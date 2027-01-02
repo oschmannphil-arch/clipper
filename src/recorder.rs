@@ -719,12 +719,14 @@ impl Recorder {
                     // Beim Laden eines Spiels ist der PC oft so beschäftigt, dass es nicht gleich klappt. Und am Sperrbildschirm
                     // geht gar nichts, das liegt nicht am Spiel. Beim Bildschirm kommt danach der langsame Weg dran.
                     misses += 1;
-                    if misses > 2 && matches!(target.grab, Grab::Window { .. }) && sources::in_front(&target) && self.next_way(&target, WINDOW) {
+                    // Ein Spiel, das gerade erst startet, braucht etwas. Ohne den Dienst klappt es mit Fenstern dagegen nie.
+                    let hopeless = misses > 4 || sources::capture_service() != sources::CaptureService::On;
+                    if hopeless && matches!(target.grab, Grab::Window { .. }) && sources::in_front(&target) && self.next_way(&target, WINDOW) {
                         misses = 0;
                         continue;
                     }
                     self.set(Status::Failed { message: t("Der Bildschirm lässt sich gerade nicht aufnehmen.", "The screen can't be recorded right now.").into() });
-                    self.wait(epoch, Duration::from_secs(if misses > 2 { 5 } else { 1 }));
+                    self.wait(epoch, Duration::from_secs(if misses > 4 { 5 } else { 1 }));
                 }
             }
         }
