@@ -101,7 +101,7 @@ impl Ring {
     }
 
     /// Seit wann sich im Bild kaum noch etwas tut. Dafür genügt die Größe der Bilder, denn eines, das dem vorigen gleicht, ist
-    /// fast leer. Ob die Aufnahme hängt oder das Spiel selbst still steht, sagt das nicht.
+    /// fast leer. Sicher ist das nicht, und ob die Aufnahme hängt oder das Spiel selbst still steht, sagt es auch nicht.
     pub fn still(&self) -> Option<Instant> {
         // Manche Wege liefern gar nichts, wenn sich nichts ändert.
         let silent = (self.idle() > Duration::from_secs(1)).then_some(self.seen);
@@ -142,7 +142,7 @@ impl Ring {
         if keyframe {
             let [key, pictures, rest] = std::mem::take(&mut self.sizes);
             // Ein stehendes Bild bessert der Encoder in jedem Abschnitt noch etwas nach, gemessen bis zum Dreifachen des Keyframes.
-            // In Bewegung ist es mindestens das Zwölffache. Ein Irrtum kostet nur einen Blick.
+            // Ein Schwenk oder kleine Ziele brauchen manchmal auch nicht mehr.
             let calm = key > 0 && rest <= 4 * key.max(pictures);
             self.still = if calm { self.still.or(self.seen.checked_sub(self.gops.back().map_or(Duration::ZERO, |(start, _)| between(*start, self.last)))) } else { None };
             self.complete = 0;

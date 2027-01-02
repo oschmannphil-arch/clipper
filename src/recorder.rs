@@ -558,7 +558,7 @@ impl Recorder {
         let mut early: Option<Instant> = None;
         loop {
             // Läuft alles, ist der nächste Blick weit weg. Steht das Bild plötzlich, kommt er gleich. In ruhigen Spielen sieht es
-            // oft so aus, und jeder Blick kostet etwas.
+            // oft nur so aus, deshalb zählt erst ein Vergleich, und auch den gibt es selten.
             for _ in 0..pause {
                 if stopped.recv_timeout(Duration::from_secs(1)) != Err(RecvTimeoutError::Timeout) {
                     return;
@@ -566,9 +566,17 @@ impl Recorder {
                 if !check.moving() || early.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
                     continue;
                 }
-                let still = self.ring.lock().unwrap().still();
-                if still.is_some_and(|since| since.elapsed() > Duration::from_secs(2)) {
-                    (check, early) = (sight::Check::default(), Some(Instant::now()));
+                let (silent, ts) = {
+                    let ring = self.ring.lock().unwrap();
+                    if ring.still().is_none_or(|since| since.elapsed() < Duration::from_secs(2)) {
+                        continue;
+                    }
+                    (ring.idle() > Duration::from_secs(2), ring.snapshot(Duration::from_secs(2)).unwrap_or_default())
+                };
+                early = Some(Instant::now());
+                // Kommt gar kein Bild mehr, gibt es nichts zu vergleichen.
+                if silent || sight::calm(&ts) {
+                    check = sight::Check::default();
                     break;
                 }
             }
