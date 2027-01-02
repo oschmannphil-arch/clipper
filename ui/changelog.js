@@ -1,5 +1,12 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.6.0", changes: [
+    "Neue Stufe „Stark“ gegen Geräusche am Mikrofon: Tastatur und Maus sind jetzt auch dann viel leiser, wenn du gerade sprichst. Sie braucht etwa 45 MB RAM mehr und ist nur an, wenn du sie auswählst.",
+    "Klickst du den Hinweis zum abgeschalteten Windows-Dienst weg, kommt er nicht wieder.",
+  ], en: [
+    "New level “Strong” against microphone noise: keyboard and mouse are now much quieter even while you speak. It needs about 45 MB more RAM and only runs if you choose it.",
+    "If you dismiss the hint about the disabled Windows service, it no longer comes back.",
+  ] },
   { version: "1.5.9", changes: [
     "Hat ein Optimierungs-Tool den Windows-Dienst für flüssige Aufnahmen abgeschaltet, sagt clipper das jetzt und schaltet ihn auf Klick wieder ein. Ohne ihn ruckelten Clips, zum Beispiel aus Marvel Rivals.",
     "Auch ohne diesen Dienst belastet die Aufnahme die Grafikkarte auf schnellen Monitoren jetzt viel weniger.",

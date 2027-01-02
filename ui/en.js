@@ -97,7 +97,8 @@ export default {
   "Lautstärke Spiel": "Game volume", "Lautstärke Discord": "Discord volume", "Lautstärke Mikrofon": "Microphone volume",
   "Mikrofon aufnehmen": "Record microphone", "Mikrofon": "Microphone",
   "Rauschen und Tastatur unterdrücken": "Suppress noise and keyboard",
-  "Das Mikrofon geht nur auf, wenn du sprichst. Sehr leises Sprechen kann dabei wegfallen.": "The microphone only opens when you speak. Very quiet speech may get lost.",
+  "Das Mikrofon geht nur auf, wenn du sprichst. Sehr leises Sprechen kann dabei wegfallen. „Stark“ hält Tastatur und Maus auch beim Sprechen draußen und braucht etwa 45 MB RAM mehr.": "The microphone only opens when you speak. Very quiet speech may get lost. “Strong” also keeps keyboard and mouse out while you speak and needs about 45 MB more RAM.",
+  "Stark": "Strong",
   "Ohne Taste ist das Mikrofon immer offen.": "Without a key the microphone is always open.",
 
   // Einstellungen: Meldungen, Speicher, Programm

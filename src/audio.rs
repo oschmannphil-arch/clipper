@@ -222,13 +222,52 @@ pub fn key_code(name: &str) -> Option<i32> {
     codes.iter().find(|(n, _)| *n == name).map(|(_, code)| *code)
 }
 
+/// Der große Filter. Er läuft nur, solange jemand spricht, denn er kostet rund zehnmal so viel CPU wie RNNoise.
+struct Strong {
+    filter: Box<df::tract::DfTract>,
+    /// Blöcke, die noch in ihm stecken und sonst beim nächsten Wort zu hören wären.
+    inside: u32,
+}
+
+impl Strong {
+    /// So viele Blöcke zu 10 ms hängt er hinterher.
+    const LAG: u32 = 3;
+    /// Leise Stimmen hält er sonst leichter für Rauschen. Was über 1 hinausgeht, stört ihn nicht.
+    const GAIN: f32 = 4.0;
+
+    /// Lädt das Modell, das dauert einen Augenblick.
+    fn new() -> Option<Self> {
+        use df::tract::{DfParams, DfTract, RuntimeParams};
+        let filter = DfTract::new(DfParams::default(), &RuntimeParams::default_with_ch(1));
+        filter.map_err(|e| crate::capture::log(&format!("Starker Filter: {e}"))).ok().map(|filter| Strong { filter: Box::new(filter), inside: 0 })
+    }
+
+    fn process(&mut self, block: &mut [f32], open: bool) {
+        if open {
+            self.inside = Self::LAG;
+        } else if self.inside == 0 {
+            return block.fill(0.0);
+        } else {
+            self.inside -= 1;
+            block.fill(0.0);
+        }
+        let scale = Self::GAIN / 32767.0;
+        let noisy = ndarray::Array2::from_shape_fn((1, block.len()), |(_, i)| block[i] * scale);
+        let mut clean = ndarray::Array2::zeros(noisy.raw_dim());
+        if self.filter.process(noisy.view(), clean.view_mut()).is_ok() {
+            block.iter_mut().zip(&clean).for_each(|(sample, clean)| *sample = clean / scale);
+        }
+    }
+}
+
 /// Entrauscht das Mikrofon mit RNNoise, in Blöcken von 10 ms und in Mono.
 struct Denoiser {
     state: Box<nnnoiseless::DenoiseState<'static>>,
     pending: Vec<f32>,
     /// Zustand der beiden Filterstufen gegen Tischvibrationen.
     low_cut: [[f32; 2]; 2],
-    /// Schon entrauscht, wartet auf die Entscheidung des Tors.
+    strong: Option<Strong>,
+    /// Wartet auf die Entscheidung des Tors, ohne den großen Filter schon entrauscht.
     ahead: VecDeque<[f32; nnnoiseless::FRAME_SIZE]>,
     gate: Gate,
     volume: f32,
@@ -275,8 +314,9 @@ fn cut_low(samples: &mut [f32], state: &mut [[f32; 2]; 2]) {
 }
 
 impl Denoiser {
-    fn new() -> Self {
+    fn new(strong: bool) -> Self {
         Denoiser {
+            strong: if strong { Strong::new() } else { None },
             state: nnnoiseless::DenoiseState::new(),
             pending: Vec::new(),
             low_cut: Default::default(),
@@ -295,12 +335,19 @@ impl Denoiser {
             cut_low(&mut block, &mut self.low_cut);
             let mut clean = [0.0; nnnoiseless::FRAME_SIZE];
             let probability = self.state.process_frame(&mut clean, &block);
+            if self.strong.is_some() {
+                clean.copy_from_slice(&block);
+            }
             self.ahead.push_back(clean);
             let open = self.gate.is_open(probability);
             if self.ahead.len() > Gate::AHEAD {
                 // In 10 ms auf, in 50 ms zu, sonst knackt es.
                 let step = if open { 1.0 } else { -0.2 } / nnnoiseless::FRAME_SIZE as f32;
-                for sample in self.ahead.pop_front().unwrap() {
+                let mut block = self.ahead.pop_front().unwrap();
+                if let Some(strong) = &mut self.strong {
+                    strong.process(&mut block, open || self.volume > 0.0);
+                }
+                for sample in block {
                     self.volume = (self.volume + step).clamp(0.0, 1.0);
                     out.push([sample * self.volume / 32767.0; 2]);
                 }
@@ -352,13 +399,16 @@ fn run_slot(slot: Slot, pid: Option<u32>, settings: &Mutex<Settings>, queue: &Mu
             continue;
         };
         let mut checked = Instant::now();
-        let mut denoiser = None;
+        let mut denoiser: Option<(bool, Denoiser)> = None;
         let result = platform::pump(&input, |frames| {
             let mut frames = frames.to_vec();
             if slot == Slot::Mic {
                 let audio = audio();
+                // Umgestellt? Dann wird auch der Speicher wieder frei.
+                denoiser.take_if(|(strong, _)| !audio.noise_suppression || *strong != audio.strong_suppression);
                 if audio.noise_suppression {
-                    frames = denoiser.get_or_insert_with(Denoiser::new).process(&frames);
+                    let strong = audio.strong_suppression;
+                    frames = denoiser.get_or_insert_with(|| (strong, Denoiser::new(strong))).1.process(&frames);
                 }
                 if !talk.open(&audio) {
                     frames.fill([0.0; 2]);
@@ -629,10 +679,39 @@ mod tests {
             })
             .collect();
         let power = |f: &[Frame]| f.iter().map(|s| s[0] * s[0]).sum::<f32>() / f.len() as f32;
-        let clean = Denoiser::new().process(&hiss);
+        let clean = Denoiser::new(false).process(&hiss);
         assert_eq!(clean.len(), hiss.len() - Gate::AHEAD * nnnoiseless::FRAME_SIZE);
         // Ohne Sprache bleibt das Tor zu.
         assert_eq!(power(&clean[RATE..]), 0.0);
+    }
+
+    #[test]
+    fn strong_filter_removes_hiss_and_forgets_the_last_word() {
+        const SIZE: usize = nnnoiseless::FRAME_SIZE;
+        let mut strong = Strong::new().unwrap();
+        let power = |block: &[f32]| block.iter().map(|s| s * s).sum::<f32>();
+        let mut seed = 1u32;
+        let (mut before, mut after) = (0.0, 0.0);
+        for i in 0..100 {
+            let mut block: Vec<f32> = (0..SIZE).map(|_| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 16) as f32 / 65535.0 * 2000.0 - 1000.0 }).collect();
+            let loud = power(&block);
+            strong.process(&mut block, true);
+            if i >= 50 {
+                (before, after) = (before + loud, after + power(&block));
+            }
+        }
+        assert!(after < before / 100.0, "{after} von {before}");
+        // Danach ist das Tor zu. Was noch im Filter steckt, darf beim nächsten Öffnen nicht herauskommen.
+        for _ in 0..10 {
+            strong.process(&mut [1000.0; SIZE], false);
+        }
+        assert_eq!(strong.inside, 0);
+        let mut block = vec![1000.0; SIZE];
+        strong.process(&mut block, false);
+        assert_eq!(power(&block), 0.0);
+        let mut next = vec![0.0; SIZE];
+        strong.process(&mut next, true);
+        assert!(power(&next) < 1.0, "{}", power(&next));
     }
 
     #[test]
