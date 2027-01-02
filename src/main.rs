@@ -734,7 +734,8 @@ fn open_folder(app: State<App>) -> Outcome {
 
 #[tauri::command(async)]
 fn open_log(app: State<App>) -> Outcome {
-    tauri_plugin_opener::open_path(&app.log_file, None::<&str>).map_err(|e| e.to_string())
+    // Für .log ist auf vielen PCs kein Programm eingestellt.
+    tauri_plugin_opener::open_path(&app.log_file, cfg!(windows).then_some("notepad")).map_err(|e| e.to_string())
 }
 
 // ---------- Updates ----------

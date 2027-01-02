@@ -2,8 +2,10 @@
 export default [
   { version: "1.5.8", changes: [
     "Kommen in einem Spiel wie Marvel Rivals zu wenige Bilder an, vergleicht clipper die Aufnahmewege auf deinem PC und wechselt selbst zum flüssigsten. Die gemessenen Werte stehen im Protokoll.",
+    "„Protokoll öffnen“ zeigt den Text jetzt immer im Windows-Editor, auch wenn für solche Dateien kein Programm eingestellt ist.",
   ], en: [
     "If too few frames arrive in a game like Marvel Rivals, clipper compares the ways of recording on your PC and switches to the smoothest one by itself. The measured values are in the log.",
+    "“Open log” now always shows the text in Notepad, even if no program is set for such files.",
   ] },
   { version: "1.5.7", changes: [
     "Die Aufnahme hat jetzt Vorrang auf der Grafikkarte. Lastet ein Spiel wie Marvel Rivals sie voll aus, soll der Clip so weniger ruckeln.",

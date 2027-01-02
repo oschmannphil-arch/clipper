@@ -1039,6 +1039,12 @@ try {
   const update = await main.evaluate(() => window.__TAURI__.core.invoke("check_update").catch((e) => `Fehler: ${e}`));
   check("Updatesuche antwortet", update === null || typeof update === "string" || update.version, update);
 
+  kill("notepad");
+  await main.click("text=Protokoll öffnen");
+  const title = () => ps("(Get-Process notepad -ErrorAction Ignore).MainWindowTitle");
+  check("Das Protokoll geht im Editor auf", await until("Editor", 20, () => title().includes("clipper")).catch(() => false), title());
+  kill("notepad");
+
   // ---------- Abstürze ----------
   kill("ffmpeg");
   await until("Neustart nach ffmpeg-Absturz", 60, async () => (await state()).status.state === "recording" && running("ffmpeg") > 0);
