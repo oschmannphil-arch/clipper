@@ -4,7 +4,7 @@ permissions: {}
 jobs:
   vorrang:
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
       - run: choco install ffmpeg --version 8.1 --no-progress -y | Select-Object -Last 1
@@ -17,3 +17,5 @@ jobs:
           runas /trustlevel:0x20000 "C:\v\vorrang.exe C:\v\nutzer.txt nutzer"
           Start-Sleep 8
           Get-Content C:\v\admin.txt, C:\v\nutzer.txt
+          gcc -O1 versuch/uhr.c -o uhr.exe -ld3d11 -ldxgi
+          python versuch/takt.py
