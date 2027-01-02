@@ -5,9 +5,9 @@ jobs:
   dienst:
     strategy:
       fail-fast: false
-      matrix: { os: [windows-2022, windows-2025] }
+      matrix: { os: [windows-2025, windows-11-arm], part: [0, 1, 2] }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    timeout-minutes: 13
     steps:
       - uses: actions/checkout@v7
       - run: choco install ffmpeg --version 8.1 --no-progress -y | Select-Object -Last 1
@@ -15,6 +15,7 @@ jobs:
         run: |
           New-Item -ItemType Directory mit | Out-Null
           Copy-Item (Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffmpeg.exe)[0].FullName mit
+          if (-not (Get-Command gcc -ErrorAction Ignore)) { choco install mingw --no-progress -y | Select-Object -Last 1; $env:Path += ';C:\ProgramData\mingw64\mingw64\bin;C:\mingw64\bin' }
           gcc -O1 -shared -o mit/d3d11.dll versuch/d3d11.c -ldxguid
-          ./versuch/dienst.ps1
+          ./versuch/dienst.ps1 -part ${{ matrix.part }} -of 3
           exit 0

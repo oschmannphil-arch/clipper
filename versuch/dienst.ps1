@@ -1,27 +1,34 @@
-# Welcher Dienst steckt hinter 0x80070422, und wie schaltet man ihn wieder ein?
+# Schaltet auf diesem Wegwerf-Testrechner Dienste einzeln ab, bis die Aufnahme mit 0x80070422 scheitert.
+param([int]$part, [int]$of)
 $ff = (Get-Item mit/ffmpeg.exe).FullName
-$root = 'HKLM:\SYSTEM\CurrentControlSet\Services'
-function Lage($wann) {
-    $keys = Get-ChildItem $root | Where-Object PSChildName -Like 'CaptureService*' | ForEach-Object { "$($_.PSChildName): Start=$($_.GetValue('Start')) Type=$($_.GetValue('Type')) UserServiceFlags=$($_.GetValue('UserServiceFlags'))" }
-    "MESSUNG $wann | $($keys -join ' | ') | laeuft: $((Get-Service CaptureService* -ErrorAction Ignore | ForEach-Object { "$($_.Name)=$($_.Status)/$($_.StartType)" }) -join ', ')"
+function Probe {
+    $p = Start-Process $ff '-v error -init_hw_device d3d11va=x -f lavfi -i gfxcapture=monitor_idx=0 -frames:v 1 -f null -' -PassThru -NoNewWindow -RedirectStandardError err.txt
+    if (-not $p.WaitForExit(9000)) { $p.Kill(); return 'haengt' }
+    $all = Get-Content err.txt -Raw
+    if ($all -match '0x[0-9A-Fa-f]{8}\)') { return $Matches[0].TrimEnd(')') }
+    if ($p.ExitCode -ne 0) { return "Fehler $($p.ExitCode) $($all -replace '\s+', ' ')".Substring(0, 90) }
+    'geht'
 }
-function Probe($wann) {
-    $out = & cmd /c "`"$ff`" -v error -init_hw_device d3d11va=x -f lavfi -i gfxcapture=monitor_idx=0 -frames:v 3 -f null - 2>&1" | Out-String
-    $line = ($out -split "`n" | Where-Object { $_ -match '0x8|error|Failed' } | Select-Object -First 1)
-    "MESSUNG $wann | WGC: $(if ($LASTEXITCODE -eq 0) { 'geht' } else { "geht nicht: $line" })"
+"MESSUNG Windows $([Environment]::OSVersion.Version) $((Get-CimInstance Win32_OperatingSystem).Caption)"
+$before = Get-Service | Where-Object Status -EQ Running | ForEach-Object Name
+"MESSUNG ohne Aenderung: $(Probe)"
+$new = Get-Service | Where-Object { $_.Status -eq 'Running' -and $_.Name -notin $before } | ForEach-Object Name
+"MESSUNG dadurch gestartet: $($new -join ', ')"
+$first = 'camsvc', 'CaptureService', 'StateRepository', 'AppXSvc', 'TokenBroker', 'UserManager', 'FrameServer', 'FrameServerMonitor', 'GraphicsPerfSvc', 'DispBrokerDesktopSvc', 'DisplayEnhancementService',
+    'ClipSVC', 'LicenseManager', 'InstallService', 'Appinfo', 'WpnService', 'cbdhsvc', 'BcastDVRUserService', 'DsSvc', 'TimeBrokerSvc', 'SystemEventsBroker', 'DevicesFlowUserSvc', 'SharedRealitySvc', 'perceptionsimulation', 'PushToInstall', 'WbioSrvc', 'SensorService', 'AppReadiness', 'PcaSvc', 'DPS', 'Themes', 'UxSms', 'CoreMessagingRegistrar'
+$skip = 'RpcSs|RpcEptMapper|DcomLaunch|LSM|SamSs|BrokerInfrastructure|Dhcp|Dnscache|nsi|netprofm|NlaSvc|mpssvc|BFE|EventLog|PlugPlay|Power|ProfSvc|gpsvc|CryptSvc|LanmanWorkstation|Winmgmt|Schedule|WinDefend|TrustedInstaller|actions|hosted|Azure|Guest|vmic|hv|Docker|provjob|WinRM|TermService|Kdc|Netlogon|iphlpsvc|WinHttp|KeyIso|Netman'
+$rest = Get-Service | Where-Object { $_.Name -notmatch $skip -and $_.Name -notin $first -and $_.StartType -ne 'Disabled' } | ForEach-Object Name
+$list = @($first + $rest); $clock = [Diagnostics.Stopwatch]::StartNew(); $tried = 0
+for ($i = $part; $i -lt $list.Count; $i += $of) {
+    if ($clock.Elapsed.TotalMinutes -gt 6) { "MESSUNG Zeit um bei $i von $($list.Count)"; break }
+    $s = Get-Service $list[$i] -ErrorAction Ignore; if (-not $s) { continue }
+    $mode = $s.StartType; $ran = $s.Status -eq 'Running'
+    & sc.exe config $s.Name start= disabled *> $null; if ($LASTEXITCODE -ne 0) { if ($list[$i] -in $first) { "MESSUNG $($s.Name) laesst sich nicht abschalten" }; continue }
+    if ($ran) { $stop = Start-Process sc.exe "stop $($s.Name)" -PassThru -NoNewWindow -RedirectStandardOutput nul.txt; [void]$stop.WaitForExit(3000); Start-Sleep -Milliseconds 400 }
+    $r = Probe; $tried++
+    if ($r -ne 'geht' -or $list[$i] -in $first) { "MESSUNG $($s.Name) aus ($mode, lief $ran, jetzt $((Get-Service $s.Name).Status)): $r" }
+    & sc.exe config $s.Name start= $(@{ Automatic = 'auto'; Manual = 'demand'; AutomaticDelayedStart = 'delayed-auto' }["$mode"] ?? 'demand') *> $null
+    if ($r -ne 'geht') { "MESSUNG   $($s.Name) wieder an, ohne Neustart: $(Probe)" }
+    if ($ran) { Start-Process sc.exe "start $($s.Name)" -NoNewWindow -Wait -RedirectStandardOutput nul.txt }
 }
-"MESSUNG Windows $([Environment]::OSVersion.Version)"
-Lage 'Anfang'; Probe 'Anfang'; Lage 'nach der ersten Aufnahme'
-$user = (Get-Service 'CaptureService_*' -ErrorAction Ignore | Select-Object -First 1).Name
-# 1. Nur die Vorlage aus
-Set-ItemProperty "$root\CaptureService" Start 4; Get-Service CaptureService_* -ErrorAction Ignore | Stop-Service -Force -ErrorAction Ignore; Start-Sleep 2
-Lage 'Vorlage aus'; Probe 'Vorlage aus'
-# 2. Auch der Dienst dieses Kontos
-if ($user) { & sc.exe config $user start= disabled 2>&1 | ForEach-Object { "MESSUNG sc: $_" }; & sc.exe stop $user | Out-Null; Start-Sleep 2; Lage 'beide aus'; Probe 'beide aus' }
-# 3. Zurück mit der Registry, ohne Neustart
-Set-ItemProperty "$root\CaptureService" Start 3; if ($user) { Set-ItemProperty "$root\$user" Start 3 }; Start-Sleep 1
-Lage 'Registry an'; Probe 'Registry an'
-# 4. Zurück mit sc
-& sc.exe config CaptureService start= demand 2>&1 | ForEach-Object { "MESSUNG sc Vorlage: $_" }
-if ($user) { & sc.exe config $user start= demand 2>&1 | ForEach-Object { "MESSUNG sc Konto: $_" } }; Start-Sleep 1
-Lage 'sc an'; Probe 'sc an'
+"MESSUNG fertig, $tried Dienste in $([int]$clock.Elapsed.TotalSeconds) s"
