@@ -328,7 +328,7 @@ try {
   await stage("Ruckelt", "flip", "nichts", 5, 400);
   const labels = () => [...fs.readFileSync(log, "utf8").matchAll(/Nimmt auf: .* mit (\S+)/g)].map((m) => m[1]);
   const usual = labels().at(-1);
-  await until("flüssigere Variante", 110, () => fs.readFileSync(log, "utf8").includes("Nimmt ab jetzt die flüssigste Variante")).catch(() => {});
+  await until("flüssigere Variante", 200, () => fs.readFileSync(log, "utf8").includes("Nimmt ab jetzt die flüssigste Variante")).catch(() => {});
   await sleep(4000);
   await until("neue Aufnahme", 30, async () => (await state()).buffered >= 8).catch(() => {});
   const compare = fs.readFileSync(log, "utf8").split("\n").filter((line) => /Vergleich:|flüssigste/.test(line));
