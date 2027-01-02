@@ -263,6 +263,7 @@ try {
   execFileSync("gcc", ["-O1", "-municode", "-o", path.join(bin, "ffmpeg.exe"), "tests/bild/huelle.c", "-lgdi32"]);
   execFileSync("gcc", ["-O1", "-shared", "-o", path.join(bin, "bild", "d3d11.dll"), "tests/bild/d3d11.c", "-ldxguid"]);
   execFileSync("gcc", ["-O1", "-o", "spiel.exe", "tests/bild/spiel.c", "-ld3d11", "-ld3d12", "-ldxgi", "-lgdi32"]);
+  fs.writeFileSync(path.join(bin, "bild", "nvenc"), "");
   await start();
   /** Startet das Testspiel: blau ist das Menü, ab Sekunde `from` rot das Spiel. */
   const stage = async (name, api, event, from, to, kind = "randlos") => {
@@ -314,8 +315,25 @@ try {
   const shape = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", part], { encoding: "utf8" }).trim();
   check("Ein Ausschnitt geht ohne GDI", shape === "800,450", shape);
 
-  // Das Spiel öffnet ein neues Fenster und lässt das alte stehen: Die Aufnahme des alten zeigt für immer das Menü.
   const kept = new Set(files(""));
+  // Auf einer ausgelasteten Grafikkarte schafft die gewohnte Variante zu wenige Bilder. clipper muss selbst eine bessere finden.
+  await stage("Ruckelt", "flip", "nichts", 5, 400);
+  const labels = () => [...fs.readFileSync(log, "utf8").matchAll(/Nimmt auf: .* mit (\S+)/g)].map((m) => m[1]);
+  const usual = labels().at(-1);
+  await until("flüssigere Variante", 110, () => fs.readFileSync(log, "utf8").includes("Nimmt ab jetzt die flüssigste Variante")).catch(() => {});
+  await sleep(4000);
+  await until("neue Aufnahme", 30, async () => (await state()).buffered >= 8).catch(() => {});
+  const compare = fs.readFileSync(log, "utf8").split("\n").filter((line) => /Vergleich:|flüssigste/.test(line));
+  check("Ruckelt die Aufnahme, findet clipper selbst eine flüssigere", usual === "fenster/Nvenc/gpu" && labels().at(-1) !== usual && compare.length > 4, [usual, labels().at(-1), compare]);
+  const smooth = view(await created(".mp4", () => press("F8")));
+  check("Danach ist das Spiel im Clip", good(smooth, "r"), smooth);
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+  await quit();
+  fs.rmSync(path.join(bin, "bild", "nvenc"));
+  await start();
+
+  // Das Spiel öffnet ein neues Fenster und lässt das alte stehen: Die Aufnahme des alten zeigt für immer das Menü.
   let at = await stage("Altes Fenster", "flip", "neufenster-oben", 50, 400);
   check("Ein normales Spiel nimmt clipper aus seinem Fenster auf", ways().at(-1) === "Window", ways());
   const started = fs.readFileSync(log, "utf8").split("Nimmt auf:").at(-1);

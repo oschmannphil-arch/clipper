@@ -38,6 +38,8 @@ Das lässt sich unter „Programm“ ausschalten.
 - Hängt das Fenster eines Spiels in der Aufnahme oder bleibt es schwarz, nimmt clipper den Bildschirm auf. Liegt dann etwas anderes vor dem
   Spiel, macht die Aufnahme mit „Nur wenn ein Spiel läuft“ Pause, außer es verdeckt weniger als ein Viertel. Mit „Spiel, sonst
   Hauptbildschirm“ läuft sie weiter und zeigt das Fenster mit.
+- Kommen in einem Spiel zu wenige Bilder an, vergleicht clipper die schnellen Aufnahmewege auf deinem PC und nimmt den flüssigsten.
+  Das dauert etwa 40 Sekunden, höchstens zweimal je Spielstart, und die Werte stehen im Protokoll.
 - Geht gerade nur der langsame Aufnahmeweg, steht oben „langsame Aufnahme“, und Clips können ruckeln. clipper probiert die schnellen
   Wege weiter und wechselt von selbst zurück.
 - Vor dem Speichern vergleicht clipper das Bild. Ist es schwarz oder hängt es, speichert clipper nichts oder lässt das hängende Ende weg und sagt das.

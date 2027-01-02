@@ -1,7 +1,8 @@
 // Nur für Testrechner ohne Grafikkarte: steht dort als ffmpeg.exe neben clipper und startet das echte aus dem Ordner „bild“, in dem
 // auch d3d11.dll liegt. Die lädt ffmpeg nur, wenn es gleich zu Beginn ein Gerät anlegt. Beendet clipper die Hülle, endet auch das echte.
 // Dateien neben dem echten stellen Fehler nach: „ohne“ lässt alle schnellen Wege ausfallen, „fenster-fehlt“ die Aufnahme von Fenstern,
-// und mit „bildschirm-haengt“ zeigt die des Bildschirms immer dasselbe Testbild.
+// mit „bildschirm-haengt“ zeigt die des Bildschirms immer dasselbe Testbild, und mit „nvenc“ gibt es einen Encoder der Grafikkarte, der nur
+// zwölf Bilder pro Sekunde schafft, wenn er sie selbst umrechnen muss.
 // Bauen: gcc -O1 -municode -o ffmpeg.exe huelle.c -lgdi32
 #include <windows.h>
 #include <wchar.h>
@@ -25,6 +26,13 @@ int wmain(void) {
     if (flag(L"fenster-fehlt") && wcsstr(line, L"gfxcapture=hwnd")) return 1;
     if (flag(L"bildschirm-haengt") && wcsstr(line, L"gfxcapture=hmonitor")) {
         swap(L"gfxcapture=hmonitor", L" ", L"smptebars=s=1024x768:r=60,realtime"); swap(L"hwdownload,format=bgra,", L"format=", L"");
+    }
+    if (flag(L"nvenc") && wcsstr(line, L"h264_nvenc")) {
+        if (!wcsstr(line, L"hwdownload")) {
+            swap(L"trim=start=0 -c:v h264_nvenc", L" -preset", L"trim=start=0,fps=12,hwdownload,format=bgra,format=yuv420p -c:v libx264");
+            swap(L"-c:v h264_nvenc", L" -preset", L"-vf hwdownload,format=bgra,format=yuv420p -c:v libx264");
+        }
+        swap(L"-c:v h264_nvenc", L" -preset", L"-c:v libx264"); swap(L"-preset p4", L" -forced-idr", L"-preset superfast -tune zerolatency -threads 2");
     }
     HANDLE job = CreateJobObjectW(0, 0); JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = { .BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE };
     SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);

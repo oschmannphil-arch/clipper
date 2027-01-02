@@ -1,5 +1,10 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.8", changes: [
+    "Kommen in einem Spiel wie Marvel Rivals zu wenige Bilder an, vergleicht clipper die Aufnahmewege auf deinem PC und wechselt selbst zum flüssigsten. Die gemessenen Werte stehen im Protokoll.",
+  ], en: [
+    "If too few frames arrive in a game like Marvel Rivals, clipper compares the ways of recording on your PC and switches to the smoothest one by itself. The measured values are in the log.",
+  ] },
   { version: "1.5.7", changes: [
     "Die Aufnahme hat jetzt Vorrang auf der Grafikkarte. Lastet ein Spiel wie Marvel Rivals sie voll aus, soll der Clip so weniger ruckeln.",
     "Im Protokoll steht jede Minute, wie viele Bilder ankamen und wie lang die größte Lücke war.",

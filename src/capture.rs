@@ -380,37 +380,88 @@ pub fn spawn(video: &Video, settings: &Settings, height: u32) -> io::Result<(Chi
         args += &format!("-map [{name}] ");
     }
     let start = SystemTime::now();
-    let epoch = start.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
-    let zero = epoch + LEAD;
+    args += &format!(
+        "{} -g {} -force_key_frames expr:isnan(prev_forced_t)+gte(t,prev_forced_t+1) \
+         -bsf:v setts=ts=TS+{LEAD}/TB,dump_extra -c:a aac -b:a 160k -max_interleave_delta 1000000 -flush_packets 1 -thread_queue_size 512 -f mpegts pipe:1",
+        encoding(video, &video.output, settings.fps, kbit, start),
+        settings.fps * 2,
+    );
+    let child = beside_game(&args, video.encoder).stdin(Stdio::piped()).spawn()?;
+    Ok((child, start))
+}
+
+/// Filter, Encoder und Bitrate. `output` fehlt, wenn nur die Bildquelle gemessen wird.
+fn encoding(video: &Video, output: &str, fps: u32, kbit: u32, start: SystemTime) -> String {
+    let zero = start.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() + LEAD;
     let zero = if video.steady {
         format!("setpts=PTS-{zero:.6}/TB,trim=start=0")
     } else {
         // `-r` am Eingang verwirft die Zeitstempel der Quelle.
         format!("settb=1/1000000,setpts=(time(0)-{zero:.6})/TB,trim=start=0")
     };
-    let sync = if video.steady { format!("-fps_mode cfr -r {}", settings.fps) } else { "-fps_mode vfr".into() };
-    args += &format!(
-        "{} -b:v {kbit}k -maxrate {kbit}k -bufsize {kbit}k -g {} -force_key_frames expr:isnan(prev_forced_t)+gte(t,prev_forced_t+1) -bf 0 {sync} \
-         -bsf:v setts=ts=TS+{LEAD}/TB,dump_extra -c:a aac -b:a 160k -max_interleave_delta 1000000 -flush_packets 1 -thread_queue_size 512 -f mpegts pipe:1",
-        if video.output.contains("-vf ") {
-            video.output.replace("-vf ", &format!("-vf {zero},"))
-        } else {
-            format!("-vf {zero} {}", video.output)
-        },
-        settings.fps * 2,
-    );
-    let mut cmd = ffmpeg(&args);
+    let output = if output.contains("-vf ") { output.replace("-vf ", &format!("-vf {zero},")) } else { format!("-vf {zero} {output}") };
+    let sync = if video.steady { format!("-fps_mode cfr -r {fps}") } else { "-fps_mode vfr".into() };
+    format!("{output} -b:v {kbit}k -maxrate {kbit}k -bufsize {kbit}k -bf 0 {sync}")
+}
+
+fn beside_game(args: &str, #[allow(unused)] encoder: Encoder) -> Command {
+    let mut cmd = ffmpeg(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
         // Mit der Grafikkarte braucht ffmpeg wenig CPU, käme neben einem Spiel aber zu spät dran.
         // Rechnet die CPU selbst, nähme der Vorrang dem Spiel Bilder weg.
-        let priority = if video.encoder == Encoder::Cpu { NORMAL_PRIORITY_CLASS } else { ABOVE_NORMAL_PRIORITY_CLASS };
+        let priority = if encoder == Encoder::Cpu { NORMAL_PRIORITY_CLASS } else { ABOVE_NORMAL_PRIORITY_CLASS };
         cmd.creation_flags(CREATE_NO_WINDOW | priority);
     }
-    let child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    Ok((child, start))
+    cmd.stdout(Stdio::piped());
+    cmd
+}
+
+/// Alle schnellen Varianten für `target` mit diesem Encoder.
+pub fn fast(settings: &Settings, target: &Target, encoder: Encoder) -> Vec<Video> {
+    let size = output_size(target.rect, settings.resolution);
+    let inputs = inputs(target, size, settings.fps);
+    inputs.iter().filter(|input| input.label != SLOW).flat_map(|input| variants(input, encoder, size)).filter(|video| video.encoder == encoder).collect()
+}
+
+/// Bilder pro Sekunde, die `video` neben allem schafft, was gerade läuft, ohne `encode` nur seine Bildquelle. 0, wenn nichts kommt.
+pub fn pace(video: &Video, settings: &Settings, height: u32, encode: bool, over: &dyn Fn() -> bool) -> f64 {
+    let output = encoding(video, if encode { &video.output } else { "" }, settings.fps, settings.kbit(height), SystemTime::now());
+    let args = format!("-copyts {} {output} -nostats -stats_period 0.2 -progress pipe:1 -f null -", video.input);
+    let Ok(mut child) = beside_game(&args, video.encoder).spawn() else { return 0.0 };
+    let out = child.stdout.take().unwrap();
+    let (send, frames) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in io::BufRead::lines(io::BufReader::new(out)).map_while(Result::ok) {
+            if let Some(frame) = line.strip_prefix("frame=").and_then(|n| n.trim().parse::<u32>().ok()).filter(|n| *n > 0) {
+                let _ = send.send((Instant::now(), frame));
+            }
+        }
+    });
+    let (begun, mut first, mut last) = (Instant::now(), None, None);
+    while !over() && begun.elapsed() < Duration::from_secs(10) {
+        let Ok((at, frame)) = frames.recv_timeout(Duration::from_millis(200)) else { continue };
+        #[cfg(windows)]
+        if last.is_none() {
+            prefer(&child);
+        }
+        last = Some((at, frame));
+        // Der Anlauf zählt nicht mit.
+        let (since, _) = *first.get_or_insert((at + Duration::from_secs(1), 0));
+        if at < since {
+            first = Some((since, frame));
+        } else if at - since > Duration::from_secs(4) {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    match (first, last) {
+        (Some((since, before)), Some((at, frame))) if at > since + Duration::from_secs(2) => (frame - before) as f64 / (at - since).as_secs_f64(),
+        _ => 0.0,
+    }
 }
 
 /// Lastet ein Spiel die Grafikkarte aus, kommt die Aufnahme sonst zu spät dran, und im Clip fehlen Bilder.
@@ -533,6 +584,31 @@ mod tests {
         assert_eq!(suggest(1440, 60, |h| if h > 720 { 80.0 } else { 150.0 }), (720, 60));
         assert_eq!(suggest(1080, 60, |_| 20.0), (720, 30));
         assert_eq!(suggest(1080, 0, |_| 400.0), (0, 60));
+    }
+
+    /// Findet heraus, ob die Quelle oder der Rest zu wenige Bilder schafft.
+    #[test]
+    fn pace_tells_slow_source_from_slow_encoding() {
+        let pace = |rate: u32, filter: &str, encode: bool| {
+            let video = Video {
+                label: String::new(),
+                way: "",
+                input: format!("-r 30 -f lavfi -i testsrc2=s=320x180:r={rate},realtime"),
+                output: format!("-vf {filter}format=yuv420p {}", encoder_args(Encoder::Cpu)),
+                steady: false,
+                encoder: Encoder::Cpu,
+            };
+            super::pace(&video, &Settings { fps: 30, ..Settings::default() }, 180, encode, &|| false)
+        };
+        std::thread::scope(|scope| {
+            for (rate, filter, encode, expected) in [(60, "", true, 30.0), (60, "fps=10,", true, 10.0), (60, "fps=10,", false, 30.0), (12, "", false, 12.0)] {
+                let pace = &pace;
+                scope.spawn(move || {
+                    let found = pace(rate, filter, encode);
+                    assert!((found - expected).abs() < 0.15 * expected, "{found} statt {expected} bei {rate} {filter} {encode}");
+                });
+            }
+        });
     }
 
     /// Nimmt wirklich auf, mit dem ffmpeg dieses Rechners. Das Bild steht zwischendurch zwei Sekunden still.
