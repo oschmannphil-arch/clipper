@@ -1041,7 +1041,7 @@ try {
 
   kill("notepad");
   await main.click("text=Protokoll öffnen");
-  const title = () => ps("(Get-Process notepad -ErrorAction Ignore).MainWindowTitle");
+  const title = () => ps("(Get-Process notepad -ErrorAction Ignore).MainWindowTitle; exit 0");
   check("Das Protokoll geht im Editor auf", await until("Editor", 20, () => title().includes("clipper")).catch(() => false), title());
   kill("notepad");
 
