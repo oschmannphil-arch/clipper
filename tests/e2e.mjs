@@ -371,7 +371,7 @@ try {
   await quit();
   fs.mkdirSync(path.join(bin, "bild"), { recursive: true });
   fs.renameSync(path.join(bin, "ffmpeg.exe"), path.join(bin, "bild", "echt.exe"));
-  execFileSync("gcc", ["-O1", "-municode", "-o", path.join(bin, "ffmpeg.exe"), "tests/bild/huelle.c"]);
+  execFileSync("gcc", ["-O1", "-municode", "-o", path.join(bin, "ffmpeg.exe"), "tests/bild/huelle.c", "-lgdi32"]);
   execFileSync("gcc", ["-O1", "-shared", "-o", path.join(bin, "bild", "d3d11.dll"), "tests/bild/d3d11.c", "-ldxguid"]);
   execFileSync("gcc", ["-O1", "-o", "spiel.exe", "tests/bild/spiel.c", "-ld3d11", "-ld3d12", "-ldxgi", "-lgdi32"]);
   await start();
@@ -429,6 +429,8 @@ try {
   const kept = new Set(files(""));
   let at = await stage("Altes Fenster", "flip", "neufenster-oben", 50, 400);
   check("Ein normales Spiel nimmt clipper aus seinem Fenster auf", ways().at(-1) === "Window", ways());
+  const started = fs.readFileSync(log, "utf8").split("Nimmt auf:").at(-1);
+  check("Die Aufnahme hat Vorrang auf der Grafikkarte", started.includes("Vorrang auf der Grafikkarte: ja"), started.slice(0, 300));
   await buffered(8);
   let seen = view(await created(".mp4", () => press("F8")));
   check("Das Menü ist im Clip", good(seen, "b"), seen);

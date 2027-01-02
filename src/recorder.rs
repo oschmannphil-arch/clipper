@@ -743,6 +743,7 @@ impl Recorder {
         // Seit wann etwas vor dem Spiel liegt. So lange steht das Bild, und der Ton einer Aufnahme läuft weiter.
         let mut dropped: Option<Instant> = None;
         let (mut frames, mut since) = (0, Instant::now());
+        let (mut last, mut longest) = (None::<Instant>, Duration::ZERO);
         let (mut recent, mut tick) = (0, Instant::now());
         capture::read_packets(out, |packet| {
             if self.epoch.load(Ordering::Relaxed) != epoch {
@@ -750,6 +751,15 @@ impl Recorder {
             }
             if starts_picture(packet) {
                 picture();
+                match last.replace(Instant::now()) {
+                    Some(last) => longest = longest.max(last.elapsed()),
+                    #[cfg(windows)]
+                    None if !video.slow() => {
+                        let high = self.child.lock().unwrap().as_ref().is_some_and(capture::prefer);
+                        capture::log(&format!("Vorrang auf der Grafikkarte: {}", if high { "ja" } else { "nein" }));
+                    }
+                    None => {}
+                }
                 frames += 1;
                 recent += 1;
             }
@@ -759,8 +769,8 @@ impl Recorder {
             }
             if since.elapsed() > Duration::from_secs(60) {
                 let copies = if video.slow() { ", viele davon Kopien" } else { "" };
-                capture::log(&format!("{:.0} von {} Bildern pro Sekunde{copies}", frames as f64 / since.elapsed().as_secs_f64(), settings.fps));
-                (frames, since) = (0, Instant::now());
+                capture::log(&format!("{:.0} von {} Bildern pro Sekunde{copies}, längste Lücke {} ms", frames as f64 / since.elapsed().as_secs_f64(), settings.fps, longest.as_millis()));
+                (frames, since, longest) = (0, Instant::now(), Duration::ZERO);
             }
             let covered = self.covered.load(Ordering::Relaxed);
             if (self.cut_off.swap(false, Ordering::Relaxed) || covered) && dropped.is_none() {

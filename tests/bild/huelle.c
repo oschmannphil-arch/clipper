@@ -2,9 +2,10 @@
 // auch d3d11.dll liegt. Die lädt ffmpeg nur, wenn es gleich zu Beginn ein Gerät anlegt. Beendet clipper die Hülle, endet auch das echte.
 // Dateien neben dem echten stellen Fehler nach: „ohne“ lässt alle schnellen Wege ausfallen, „fenster-fehlt“ die Aufnahme von Fenstern,
 // und mit „bildschirm-haengt“ zeigt die des Bildschirms immer dasselbe Testbild.
-// Bauen: gcc -O1 -municode -o ffmpeg.exe huelle.c
+// Bauen: gcc -O1 -municode -o ffmpeg.exe huelle.c -lgdi32
 #include <windows.h>
 #include <wchar.h>
+LONG WINAPI D3DKMTSetProcessSchedulingPriorityClass(HANDLE, int);
 static wchar_t path[MAX_PATH], line[40000];
 static int flag(const wchar_t *name) {
     wchar_t file[MAX_PATH]; wcscpy(file, path); wcscpy(wcsrchr(file, L'\\') + 1, name);
@@ -15,6 +16,7 @@ static void swap(const wchar_t *from, const wchar_t *until, const wchar_t *to) {
     if (end) { wcscpy(rest, end); wcscpy(at, to); wcscat(at, rest); }
 }
 int wmain(void) {
+    D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), 2); // „normal“. Wer die Grafikkarte nie benutzt, bekommt auch von clipper keinen Vorrang.
     GetModuleFileNameW(0, path, MAX_PATH); wcscpy(wcsrchr(path, L'\\'), L"\\bild\\echt.exe");
     wchar_t *args = GetCommandLineW(); int quoted = *args == L'"';
     for (args += quoted; *args && *args != (quoted ? L'"' : L' '); args++); // hinter den Programmnamen
