@@ -1,5 +1,14 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.6", changes: [
+    "clipper bleibt nicht mehr unbemerkt auf dem langsamen Aufnahmeweg, auf dem Clips ruckeln. Es probiert die schnellen Wege weiter, wechselt von selbst zurück und zeigt solange „langsame Aufnahme“.",
+    "Hängt das Bild eines Spiels, fällt das viel schneller auf. Auch F8 schaltet dann gleich um, statt nur um einen neuen Versuch zu bitten.",
+    "Spiele im Fenster auf dem zweiten Bildschirm nimmt clipper jetzt auch dann flüssig auf, wenn ihr Fenster selbst nicht geht.",
+  ], en: [
+    "clipper no longer stays unnoticed on the slow way of recording, where clips stutter. It keeps trying the fast ways, switches back by itself and shows “slow recording” until then.",
+    "If the picture of a game freezes, clipper notices much sooner. F8 now switches right away, too, instead of just asking you to try again.",
+    "Windowed games on the second display are now recorded smoothly even if their window itself can't be recorded.",
+  ] },
   { version: "1.5.5", changes: [
     "Kommt das Bild eines Spiels weder aus seinem Fenster noch vom Bildschirm an, nutzt clipper vor dem langsamsten Aufnahmeweg jetzt erst einen schnellen über die Grafikkarte. Sonst konnten Spiel und Clip stark ruckeln.",
   ], en: [

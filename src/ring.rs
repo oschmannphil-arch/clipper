@@ -35,6 +35,9 @@ pub struct Ring {
     /// Eine neue Aufnahme hat eigene Zeitstempel, also fliegt mit ihrem ersten Bild der alte Inhalt raus.
     /// Bis dahin bleibt er: So lässt sich auch nach dem Ende eines Spiels noch ein Clip speichern.
     fresh: bool,
+    /// Im Abschnitt, der gerade läuft: Pakete des Keyframes, Bilder danach und deren Pakete.
+    sizes: [usize; 3],
+    still: Option<Instant>,
 }
 
 /// Beginnt mit diesem Paket ein neues Bild?
@@ -64,7 +67,7 @@ fn timestamp(packet: &[u8; PACKET]) -> Option<u64> {
 
 impl Ring {
     pub fn new(keep: Duration) -> Self {
-        Ring { keep, pat: Vec::new(), pmt: Vec::new(), gops: VecDeque::new(), last: 0, seen: Instant::now(), complete: 0, fresh: false }
+        Ring { keep, pat: Vec::new(), pmt: Vec::new(), gops: VecDeque::new(), last: 0, seen: Instant::now(), complete: 0, fresh: false, sizes: [0; 3], still: None }
     }
 
     pub fn set_keep(&mut self, keep: Duration) {
@@ -97,6 +100,14 @@ impl Ring {
         self.seen.elapsed()
     }
 
+    /// Seit wann sich im Bild kaum noch etwas tut. Dafür genügt die Größe der Bilder, denn eines, das dem vorigen gleicht, ist
+    /// fast leer. Ob die Aufnahme hängt oder das Spiel selbst still steht, sagt das nicht.
+    pub fn still(&self) -> Option<Instant> {
+        // Manche Wege liefern gar nichts, wenn sich nichts ändert.
+        let silent = (self.idle() > Duration::from_secs(1)).then_some(self.seen);
+        self.still.or(silent)
+    }
+
     /// Wie viel ein Clip jetzt enthalten würde, höchstens die eingestellte Länge.
     pub fn buffered(&self) -> Duration {
         self.gops.front().map_or(Duration::ZERO, |(start, _)| between(*start, self.last).min(self.keep))
@@ -118,6 +129,7 @@ impl Ring {
         let keyframe = starts_keyframe(packet);
         if keyframe && std::mem::take(&mut self.fresh) {
             self.gops.clear();
+            (self.sizes, self.still) = ([0; 3], None);
         }
         if self.fresh {
             return false;
@@ -128,6 +140,11 @@ impl Ring {
             self.complete = self.gops.back().map_or(0, |(_, data)| data.len());
         }
         if keyframe {
+            let [key, pictures, rest] = std::mem::take(&mut self.sizes);
+            // Ein stehendes Bild bessert der Encoder in jedem Abschnitt noch etwas nach, gemessen bis zum Dreifachen des Keyframes.
+            // In Bewegung ist es mindestens das Zwölffache. Ein Irrtum kostet nur einen Blick.
+            let calm = key > 0 && rest <= 4 * key.max(pictures);
+            self.still = if calm { self.still.or(self.seen.checked_sub(self.gops.back().map_or(Duration::ZERO, |(start, _)| between(*start, self.last)))) } else { None };
             self.complete = 0;
             if let Some((_, data)) = self.gops.back_mut() {
                 Arc::make_mut(data).shrink_to_fit(); // sonst bleibt bis zur Hälfte des Puffers ungenutzt
@@ -137,6 +154,11 @@ impl Ring {
             while self.gops.get(1).is_some_and(|(start, _)| between(*start, self.last) >= self.keep) {
                 self.gops.pop_front();
             }
+        }
+        if is_video(packet) {
+            let [key, pictures, rest] = &mut self.sizes;
+            *pictures += usize::from(picture && !keyframe);
+            *if *pictures == 0 { key } else { rest } += 1;
         }
         // Alles vor dem ersten Keyframe ist nicht dekodierbar.
         if let Some((_, data)) = self.gops.back_mut() {

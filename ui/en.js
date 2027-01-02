@@ -32,6 +32,8 @@ export default {
   "{}Puffer läuft, {} von {} Sekunden bereit": "{}Buffer on, {} of {} seconds ready",
   "{} von {} Sekunden im Puffer": "{} of {} seconds in the buffer",
   "{} von {} fps": "{} of {} fps",
+  "langsame Aufnahme": "slow recording",
+  "clipper nimmt gerade langsam auf, Clips können ruckeln. Sobald es geht, wechselt es von selbst zurück. Im Spiel hilft oft „Randlos“ (Borderless).": "clipper is recording the slow way right now, so clips may stutter. It switches back by itself as soon as it can. Setting the game to borderless often helps.",
   "So viele Bilder pro Sekunde kommen gerade an. Steht das Bild still, sind es weniger.": "Frames per second arriving right now. It's lower while the picture stands still.",
   "Puffer einschalten": "Turn buffer on", "Puffer ausschalten": "Turn buffer off",
   "Aufnahme starten": "Start recording", "Aufnahme beenden": "Stop recording", "Screenshot": "Screenshot",

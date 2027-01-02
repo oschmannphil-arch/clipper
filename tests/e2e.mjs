@@ -376,12 +376,12 @@ try {
   execFileSync("gcc", ["-O1", "-o", "spiel.exe", "tests/bild/spiel.c", "-ld3d11", "-ld3d12", "-ldxgi", "-lgdi32"]);
   await start();
   /** Startet das Testspiel: blau ist das Menü, ab Sekunde `from` rot das Spiel. */
-  const stage = async (name, api, event, from, to) => {
+  const stage = async (name, api, event, from, to, kind = "randlos") => {
     const exe = path.join(steam, "steamapps", "common", name, "testspiel.exe");
     fs.mkdirSync(path.dirname(exe), { recursive: true });
     fs.copyFileSync("spiel.exe", exe);
     const began = Date.now();
-    game = spawn(exe, [api, "randlos", event, `${name} Fenster`], { stdio: "ignore", env: { ...env, AB: String(from), BIS: String(to) } });
+    game = spawn(exe, [api, kind, event, `${name} Fenster`], { stdio: "ignore", env: { ...env, AB: String(from), BIS: String(to) } });
     await sleep(2000);
     front(name);
     await until(`${name} wird aufgenommen`, 40, async () => { const s = await state(); return s.game === name && s.status.state === "recording" && s.buffered >= 3 && s.buffered < 40; });
@@ -437,7 +437,7 @@ try {
   await at(50);
   const tapes = async () => (await main.evaluate(() => window.__TAURI__.core.invoke("list_clips"))).filter((c) => c.kind === "recording").length;
   const had = await tapes();
-  await keepSaving("Altes Fenster hängt", 70, () => ways().at(-1) === "Screen");
+  await keepSaving("Altes Fenster hängt", 40, () => ways().at(-1) === "Screen");
   check("Hängt das Fenster, nimmt clipper von selbst den Bildschirm", ways().at(-1) === "Screen", ways());
   check("Die laufende Aufnahme endet und bleibt erhalten", (await state()).taping == null && (await tapes()) === had + 1, [had, await tapes()]);
   await buffered(5);
@@ -530,7 +530,46 @@ try {
   const real = view(desktop);
   check("Auch dann ist das Spiel im Clip", (await state()).game === "Haengt" && [seen, real].every((v) => /r{10}$/.test(v.colors) && !/[gs]/.test(v.colors) && v.fresh > 10), { seen, real });
   check("Kein Clip mit falschem oder stehendem Bild", trouble.length === 0, trouble);
-  console.log(fs.readFileSync(log, "utf8").split("\n").filter((line) => /Nimmt auf|ab jetzt|Das Bild|Bild steht|Nichts gesp|Ghost|keine Bilder|unterbrochen|Spiel: /.test(line)).join("\n"));
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+
+  // Fehler nach Wunsch, siehe huelle.c. `via` ist, was nach jedem „Nimmt auf“ hinter „mit“ steht.
+  const fault = (name, on) => on ? fs.writeFileSync(path.join(bin, "bild", name), "") : fs.rmSync(path.join(bin, "bild", name));
+  const via = () => [...fs.readFileSync(log, "utf8").matchAll(/^(\S+) Nimmt auf: (\w+) .* mit (\w+)\//gm)].map(([, time, grab, way]) => ({ time, grab, way }));
+  // Ein Spiel im Fenster, das sich nicht aufnehmen lässt: ausgeschnitten aus dem Bildschirm, aber nicht langsam.
+  fault("fenster-fehlt", true);
+  await stage("Kleines Fenster", "flip", "nichts", 5, 400, "fenster");
+  check("Ein Fenster kommt zugeschnitten vom Bildschirm, ohne GDI", via().at(-1).grab === "Area" && via().at(-1).way === "gfx", via().at(-1));
+  await buffered(8);
+  let piece = await created(".mp4", () => press("F8"));
+  check("Im Clip ist nur das Spiel", good(view(piece), "r") && probe(piece).width < 760 && probe(piece).height < 560, { ...view(piece), width: probe(piece).width, height: probe(piece).height });
+  game.kill();
+  await until("Spiel zu", 20, async () => (await state()).game === null);
+
+  // Hängt auch der Bildschirm, kommt vor dem langsamen Weg noch ein schneller. Hier drückt niemand F8, clipper muss es selbst merken.
+  fault("bildschirm-haengt", true);
+  await stage("Bildschirm haengt", "flip", "nichts", 5, 400);
+  const hung = Date.now();
+  await until("nächster Weg", 40, () => via().at(-1).way === "dda").catch(() => {});
+  check("Hängt der Bildschirm, geht es schnell auf dem nächsten schnellen Weg weiter", via().at(-1).way === "dda" && Date.now() - hung < 20e3, [Date.now() - hung, via().slice(-3)]);
+  fault("bildschirm-haengt", false);
+  fault("fenster-fehlt", false);
+  await buffered(8);
+  piece = await created(".mp4", () => press("F8"));
+  check("Auch darüber ist das Spiel im Clip", good(view(piece), "r"), view(piece));
+
+  // Alle schnellen Wege fallen aus. Das muss man sehen, und danach geht es von selbst wieder schnell.
+  fault("ohne", true);
+  const again = (paused) => main.evaluate((paused) => window.__TAURI__.core.invoke("set_paused", { paused }), paused);
+  await again(true); await sleep(1000); await again(false);
+  await until("langsame Aufnahme", 40, async () => (await state()).status.slow === true).catch(() => {});
+  await sleep(2000);
+  const told = [await main.textContent("#rate"), await main.textContent("#notice")];
+  check("Langsame Aufnahme steht im Fenster", told[0] === "langsame Aufnahme" && told[1].startsWith("clipper nimmt gerade langsam auf"), [told, (await state()).status]);
+  fault("ohne", false);
+  const fast = await until("wieder schnell", 60, async () => (await state()).status.slow === false).catch(() => false);
+  check("Danach wechselt clipper von selbst zurück", fast && via().at(-1).way !== "gdi", via().at(-1));
+  console.log(fs.readFileSync(log, "utf8").split("\n").filter((line) => /Nimmt auf|ab jetzt|Das Bild|Bild steht|Nichts gesp|nicht mehr über|wieder schnell|Kopien|Ghost|keine Bilder|unterbrochen|Spiel: /.test(line)).join("\n"));
   game.kill();
   await until("Spiel zu", 20, async () => (await state()).game === null);
   await quit();
@@ -564,7 +603,7 @@ try {
   // Das Fenster von clipper ist dabei offen und fragt jede Sekunde den Stand ab.
   const frozen = stills(file);
   check("Keine Standbilder bei offenem Fenster", frozen.ms_zusammen < 1000, frozen);
-  check("Bildrate wird angezeigt", /^\d+ von 60 fps$/.test(await main.textContent("#rate")), await main.textContent("#rate"));
+  check("Ohne Grafikkarte bleibt es langsam, und das steht auch da", (await main.textContent("#rate")) === "langsame Aufnahme", await main.textContent("#rate"));
 
   // Neben dem Spiel den letzten Clip für Discord verkleinern. Die Aufnahme darf davon nichts merken.
   fs.utimesSync(hevc, new Date(), new Date());

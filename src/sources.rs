@@ -16,9 +16,8 @@ pub struct Rect {
 pub enum Grab {
     Screen { handle: isize, primary: bool },
     Window { handle: isize },
-    /// Der Teil des Bildschirms, an dem ein Fenster gerade liegt.
-    /// Auf dem Hauptbildschirm geht das zuerst schnell über die Grafikkarte, mit GDI kostet es viel Leistung.
-    Area { x: i32, y: i32, fast: bool },
+    /// Der Teil eines Bildschirms, an dem ein Fenster gerade liegt. `crop` ist, was links, oben, rechts und unten wegfällt.
+    Area { handle: isize, primary: bool, crop: [i32; 4] },
     /// Ein Spiel hat den Bildschirm im exklusiven Vollbild für sich allein und malt an Windows vorbei. Das Bild davon ist
     /// Glückssache: mal das Spiel, mal Schwarz, mal der Desktop dahinter mit allem, was dort offen ist.
     Exclusive,
@@ -137,7 +136,7 @@ impl Watcher {
     }
 
     /// Ziel für die Einstellung, `None` heißt warten (kein Spiel, Fenster zu oder minimiert).
-    /// `hidden` sind Prozesse, bei denen die Aufnahme des Fensters nicht zeigt, was auf dem Bildschirm ist.
+    /// `hidden` sind Prozesse, bei denen die Aufnahme des Fensters nicht zeigt, was auf dem Bildschirm ist. Sie kommen von dort.
     pub fn resolve(&mut self, source: &Source, own: &[String], hidden: &[u32]) -> Option<Target> {
         self.update_game(own);
         let target = self.choose(source)?;
@@ -150,9 +149,8 @@ impl Watcher {
             let game = self.game.as_ref().filter(|(game, _)| game.pid == front.pid).map_or_else(name, |(_, name)| name.clone());
             return Some(Target { grab: Grab::Exclusive, pid: Some(front.pid), game: Some(game), ..target });
         }
-        // Jeder Eintrag steht für einen Weg, auf dem nichts ankam.
-        let missed = hidden.iter().filter(|pid| target.pid == Some(**pid)).count();
-        Some((0..missed).fold(target, |target, _| screen_behind(&target).unwrap_or(target)))
+        let screen = target.pid.filter(|pid| hidden.contains(pid)).and_then(|_| screen_behind(&target));
+        Some(screen.unwrap_or(target))
     }
 
     fn choose(&self, source: &Source) -> Option<Target> {
@@ -192,24 +190,22 @@ impl Watcher {
     }
 }
 
-/// Dasselbe Spiel auf dem nächsten Weg: vom Bildschirm statt aus seinem Fenster, dann mit der Duplizierung des Bildschirms, denn
-/// beides andere kann ab Windows 11 24H2 stehen bleiben. GDI kommt zuletzt, damit ruckeln Spiel und Clip. `None`, wenn das Fenster
-/// über den Rand ragt oder es keinen Weg mehr gibt.
+/// Dasselbe Spiel, aber vom Bildschirm statt aus seinem Fenster. `None`, wenn das Fenster über den Rand ragt oder das Bild schon
+/// von dort kommt.
 pub fn screen_behind(target: &Target) -> Option<Target> {
-    let Rect { x, y, w, h } = target.rect;
-    match target.grab {
-        Grab::Window { .. } => {}
-        Grab::Screen { primary, .. } => return Some(Target { grab: Grab::Area { x, y, fast: primary }, ..target.clone() }),
-        Grab::Area { fast: true, .. } => return Some(Target { grab: Grab::Area { x, y, fast: false }, ..target.clone() }),
-        Grab::Area { .. } | Grab::Exclusive => return None,
+    if !matches!(target.grab, Grab::Window { .. }) {
+        return None;
     }
-    let inside = |m: Rect| x >= m.x && y >= m.y && x + w as i32 <= m.x + m.w as i32 && y + h as i32 <= m.y + m.h as i32;
-    let monitor = platform::monitors().into_iter().find(|m| fills(target.rect, m.rect) || inside(m.rect))?;
-    Some(if fills(target.rect, monitor.rect) {
-        Target { grab: Grab::Screen { handle: monitor.handle, primary: monitor.primary }, rect: monitor.rect, ..target.clone() }
-    } else {
-        Target { grab: Grab::Area { x, y, fast: monitor.primary }, ..target.clone() }
-    })
+    platform::monitors().iter().find_map(|monitor| on_screen(target, monitor))
+}
+
+fn on_screen(target: &Target, &Monitor { rect: m, handle, primary, .. }: &Monitor) -> Option<Target> {
+    let Rect { x, y, w, h } = target.rect;
+    if fills(target.rect, m) {
+        return Some(Target { grab: Grab::Screen { handle, primary }, rect: m, ..target.clone() });
+    }
+    let crop = [x - m.x, y - m.y, m.x + m.w as i32 - x - w as i32, m.y + m.h as i32 - y - h as i32];
+    crop.iter().all(|edge| *edge >= 0).then(|| Target { grab: Grab::Area { handle, primary, crop }, ..target.clone() })
 }
 
 fn overlap(a: Rect, b: Rect) -> bool {
@@ -253,18 +249,15 @@ fn untick(layers: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// GDI bremst Spiel und Aufnahme, also kommt es erst, wenn nichts anderes mehr bleibt.
+    /// Ein Fenster auf dem zweiten Bildschirm: Ausgeschnitten wird vom Rand dieses Bildschirms aus.
     #[test]
-    fn the_slow_way_comes_last() {
-        let ways = |primary| {
-            let rect = Rect { x: 0, y: 0, w: 2560, h: 1440 };
-            let first = Target { grab: Grab::Screen { handle: 1, primary }, rect, pid: Some(7), game: Some("Spiel".into()) };
-            std::iter::successors(screen_behind(&first), screen_behind).map(|target| target.grab).collect::<Vec<_>>()
-        };
-        let area = |fast| Grab::Area { x: 0, y: 0, fast };
-        assert_eq!(ways(true), [area(true), area(false)]);
-        // Andere Bildschirme findet die Duplizierung nicht.
-        assert_eq!(ways(false), [area(false)]);
+    fn a_window_is_cut_out_of_its_own_display() {
+        let window = |x, y, w, h| Target { grab: Grab::Window { handle: 5 }, rect: Rect { x, y, w, h }, pid: Some(7), game: Some("Spiel".into()) };
+        let second = Monitor { name: String::new(), rect: Rect { x: 2560, y: -100, w: 1920, h: 1080 }, primary: false, handle: 2 };
+        let grab = |target| on_screen(&target, &second).map(|target| target.grab);
+        assert_eq!(grab(window(2660, 0, 1280, 720)), Some(Grab::Area { handle: 2, primary: false, crop: [100, 100, 540, 260] }));
+        assert_eq!(grab(window(2560, -100, 1920, 1080)), Some(Grab::Screen { handle: 2, primary: false }));
+        assert_eq!(grab(window(2500, 0, 1280, 720)), None); // ragt auf den ersten
     }
 
     #[test]

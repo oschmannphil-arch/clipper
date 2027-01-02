@@ -118,12 +118,19 @@ pub enum DetectError {
 #[derive(Clone)]
 pub struct Video {
     pub label: String,
+    pub way: &'static str,
     input: String,
     output: String,
     /// Aufnahmen von der Grafikkarte liefern nur neue Bilder. Fehlende aufzufüllen gäbe nach einer
     /// Pause einen Stau, also behalten ihre Bilder den eigenen Zeitpunkt.
     pub steady: bool,
     pub encoder: Encoder,
+}
+
+impl Video {
+    pub fn slow(&self) -> bool {
+        cfg!(windows) && self.way == SLOW
+    }
 }
 
 struct Input {
@@ -145,42 +152,55 @@ pub fn output_size(rect: Rect, resolution: u32) -> (u32, u32) {
 
 fn inputs(target: &Target, size: (u32, u32), fps: u32) -> Vec<Input> {
     let scale = size != (target.rect.w, target.rect.h);
-    let gdi = Input { label: "gdi", args: desktop(target.rect, fps), gpu: false, scale, steady: true };
-    if !cfg!(windows) {
-        return vec![gdi];
-    }
+    let screen = Input { label: SLOW, args: desktop(target.rect, fps), gpu: false, scale, steady: true };
+    if cfg!(windows) { windows_inputs(target, size, fps, screen) } else { vec![screen] }
+}
+
+fn windows_inputs(target: &Target, size: (u32, u32), fps: u32, gdi: Input) -> Vec<Input> {
+    let scale = gdi.scale;
     // Verlangt man so viele Bilder, wie der Monitor Hertz hat, liefert Windows oft nur die Hälfte.
     // Deshalb doppelt so viele, `-fps_mode vfr` behält davon höchstens `-r`.
-    let gfx = |handle: String| Input {
-        label: "gfx",
+    let gfx = |label, source: String| Input {
+        label,
         args: format!(
-            "-r {fps} -f lavfi -i gfxcapture={handle}:max_framerate={}:width={}:height={}:resize_mode=scale_aspect",
+            "-r {fps} -f lavfi -i gfxcapture={source}:max_framerate={}:width={}:height={}:resize_mode=scale_aspect",
             fps * 2, size.0, size.1
         ),
         gpu: true,
         scale: false,
         steady: false,
     };
-    // Im eigenen Takt schläft ddagrab, unter Windows bis zu 16 ms zu lang, und Bilder kommen doppelt.
-    // So schnell und ohne `dup_frames` wartet es dagegen auf jedes neue Bild von Windows.
-    // shortcut: Steht auf dem Bildschirm alles still, bleiben das letzte Bild und der Ton danach bis zur nächsten Änderung in ffmpeg.
-    let dda = |part: String| Input { label: "dda", args: format!("-r {fps} -f lavfi -i ddagrab=framerate=500:dup_frames=0{part}"), gpu: true, scale, steady: false };
-    match target.grab {
-        Grab::Screen { handle, primary } => {
-            let mut list = vec![gfx(format!("hmonitor={handle}"))];
-            if primary {
-                // gfxcapture verkleinert gleich selbst, malt unter Windows 10 aber einen gelben Rahmen.
-                list.insert(usize::from(scale || crate::sources::BORDERLESS_WINDOW_CAPTURE()), dda(String::new()));
-            }
-            list.push(gdi);
-            list
-        }
+    let (handle, primary, cut) = match target.grab {
         // Nie mit GDI: Das zeigt bei fast allen Spielen dauerhaft, was vor ihrem ersten Bild im Fenster war.
-        Grab::Window { handle } => vec![gfx(format!("hwnd={handle}"))],
-        Grab::Area { x, y, fast: true } => vec![dda(format!(":offset_x={x}:offset_y={y}:video_size={}x{}", target.rect.w, target.rect.h)), gdi],
-        Grab::Area { .. } => vec![gdi],
-        Grab::Exclusive => Vec::new(),
+        Grab::Window { handle } => return vec![gfx(WINDOW, format!("hwnd={handle}"))],
+        Grab::Exclusive => return Vec::new(),
+        Grab::Screen { handle, primary } => (handle, primary, None),
+        Grab::Area { handle, primary, crop } => (handle, primary, Some(crop)),
+    };
+    let edges = cut.map(|[left, top, right, bottom]| format!(":crop_left={left}:crop_top={top}:crop_right={right}:crop_bottom={bottom}"));
+    let mut list = vec![gfx("gfx", format!("hmonitor={handle}{}", edges.unwrap_or_default()))];
+    if primary {
+        // Im eigenen Takt schläft ddagrab, unter Windows bis zu 16 ms zu lang, und Bilder kommen doppelt.
+        // So schnell und ohne `dup_frames` wartet es dagegen auf jedes neue Bild von Windows.
+        // shortcut: Steht auf dem Bildschirm alles still, bleiben das letzte Bild und der Ton danach bis zur nächsten Änderung in ffmpeg.
+        let part = cut.map(|[x, y, ..]| format!(":offset_x={x}:offset_y={y}:video_size={}x{}", target.rect.w, target.rect.h));
+        let args = format!("-r {fps} -f lavfi -i ddagrab=framerate=500:dup_frames=0{}", part.unwrap_or_default());
+        let dda = Input { label: "dda", args, gpu: true, scale, steady: false };
+        // gfxcapture verkleinert gleich selbst, malt unter Windows 10 aber einen gelben Rahmen.
+        list.insert(usize::from(scale || crate::sources::BORDERLESS_WINDOW_CAPTURE()), dda);
     }
+    list.push(gdi);
+    list
+}
+
+/// Aufnahme nur des Fensters, auch wenn etwas davor liegt.
+pub const WINDOW: &str = "fenster";
+/// Der langsame Weg. Bei 1080p schafft er keine 30 Bilder pro Sekunde, den Rest füllen Kopien auf.
+pub const SLOW: &str = "gdi";
+
+/// Auf welchen Wegen sich `target` aufnehmen lässt, der beste zuerst.
+pub fn ways(target: &Target) -> Vec<&'static str> {
+    inputs(target, output_size(target.rect, 0), 60).iter().map(|input| input.label).collect()
 }
 
 fn encoder_args(encoder: Encoder) -> &'static str {
@@ -207,6 +227,7 @@ fn variants(input: &Input, chosen: Encoder, (w, h): (u32, u32)) -> Vec<Video> {
     let mut add = |encoder: Encoder, path: &str, filter: String| {
         list.push(Video {
             label: format!("{}/{encoder:?}/{path}", input.label),
+            way: input.label,
             input: input.args.clone(),
             output: format!("{filter} {}", encoder_args(encoder)),
             steady: input.steady,
@@ -286,14 +307,22 @@ pub fn suggest(native: u32, hz: u32, mut speed: impl FnMut(u32) -> f64) -> (u32,
 }
 
 /// Probiert die Varianten echt aus. `known` merkt sich, was schon einmal ging, denn jeder Versuch
-/// kostet einen halben Augenblick und nach jedem Spielstart wird neu gesucht.
-pub fn detect(settings: &Settings, target: &Target, known: &mut Vec<String>, cancelled: &dyn Fn() -> bool) -> Result<Video, DetectError> {
+/// kostet einen halben Augenblick und nach jedem Spielstart wird neu gesucht. Was in `skip` steht, kam schon einmal falsch an.
+/// Den langsamen Weg gibt es nur mit `slow` oder wenn kein anderer übrig ist: Oft klappt es einen Moment später wieder schnell.
+pub fn detect(settings: &Settings, target: &Target, known: &mut Vec<String>, skip: &[&str], slow: bool, cancelled: &dyn Fn() -> bool) -> Result<Video, DetectError> {
     let size = output_size(target.rect, settings.resolution);
     let test = |v: &Video| {
         let frames = if v.steady { 3 } else { 1 };
         works(&format!("{} {} -frames:v {frames} -f null -", v.input, v.output), cancelled)
     };
-    let inputs = inputs(target, size, settings.fps);
+    let mut inputs = inputs(target, size, settings.fps);
+    // Ragt ein Fenster inzwischen über den Rand, bleibt nur der Weg, der schon einmal falsch war.
+    if inputs.iter().any(|input| !skip.contains(&input.label)) {
+        inputs.retain(|input| !skip.contains(&input.label));
+    }
+    if !slow && inputs.len() > 1 {
+        inputs.retain(|input| input.label != SLOW);
+    }
 
     let all = inputs.iter().flat_map(|i| variants(i, settings.encoder, size));
     let mut familiar = all.filter(|v| known.contains(&v.label));
@@ -425,6 +454,27 @@ mod tests {
         assert_eq!(output_size(rect(1367, 769), 0), (1366, 768));
     }
 
+    /// Der langsame Weg kommt immer zuletzt, und jeder andere nur einmal.
+    #[test]
+    fn every_display_has_a_fast_way() {
+        let rect = Rect { x: 2660, y: 0, w: 1280, h: 720 };
+        let list = |grab| {
+            let target = Target { grab, rect, pid: Some(7), game: None };
+            let gdi = Input { label: SLOW, args: String::new(), gpu: false, scale: false, steady: true };
+            windows_inputs(&target, (1280, 720), 60, gdi).into_iter().map(|input| (input.label, input.args)).collect::<Vec<_>>()
+        };
+        let labels = |grab| list(grab).iter().map(|(label, _)| *label).collect::<Vec<_>>();
+        assert_eq!(labels(Grab::Window { handle: 5 }), [WINDOW]);
+        assert_eq!(labels(Grab::Screen { handle: 2, primary: false }), ["gfx", SLOW]);
+        assert_eq!(labels(Grab::Screen { handle: 1, primary: true }), ["gfx", "dda", SLOW]);
+        // Ein Fenster auf dem zweiten Bildschirm: ausgeschnitten statt langsam.
+        let crop = [100, 100, 540, 260];
+        let second = list(Grab::Area { handle: 2, primary: false, crop });
+        assert_eq!((second[0].0, second[1].0), ("gfx", SLOW));
+        assert!(second[0].1.contains("hmonitor=2:crop_left=100:crop_top=100:crop_right=540:crop_bottom=260:max_framerate=120:width=1280:height=720"), "{}", second[0].1);
+        assert!(list(Grab::Area { handle: 1, primary: true, crop })[1].1.ends_with(":offset_x=100:offset_y=100:video_size=1280x720"));
+    }
+
     #[test]
     fn chosen_encoder_falls_back_to_cpu_only() {
         let input = Input { label: "gfx", args: String::new(), gpu: true, scale: false, steady: false };
@@ -486,6 +536,7 @@ mod tests {
         let run = |steady: bool, source: &str| {
             let video = Video {
                 label: String::new(),
+                way: "",
                 input: format!("{} -f lavfi -i {source}", if steady { "" } else { "-r 30" }),
                 output: format!("-vf format=yuv420p {}", encoder_args(Encoder::Cpu)),
                 steady,

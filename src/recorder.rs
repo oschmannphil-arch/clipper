@@ -5,14 +5,14 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
 use crate::audio::Hub;
-use crate::capture::{self, DetectError};
+use crate::capture::{self, DetectError, WINDOW};
 use crate::moments::Report;
 use crate::ring::{Chunk, PACKET, Ring, is_video, starts_keyframe, starts_picture};
 use crate::settings::{Encoder, Settings, Source};
@@ -24,7 +24,8 @@ use crate::text::{say, t};
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     Starting,
-    Recording { encoder: Encoder, width: u32, height: u32 },
+    /// `slow` heißt, es kommen zu wenige Bilder an, und den Rest füllen Kopien auf.
+    Recording { encoder: Encoder, width: u32, height: u32, slow: bool },
     /// Kein Spiel gestartet, oder das Fenster ist minimiert.
     Waiting,
     Paused,
@@ -99,8 +100,12 @@ pub struct Recorder {
     last_picture: Mutex<Option<Instant>>,
     tape: Mutex<Option<Tape>>,
     pub blocked: Mutex<Option<Blocked>>,
-    /// Spiele, deren Fenster sich nicht aufnehmen lässt, schwarz bleibt oder hängt. Sie nimmt clipper vom Bildschirm auf.
-    hidden: Mutex<Vec<u32>>,
+    /// Wege, auf denen das Bild eines Spiels fehlte oder hing, je Prozess. Ohne Prozess gilt es, bis sich das Ziel ändert.
+    missed: Mutex<Vec<(Option<u32>, &'static str)>>,
+    /// Der Weg, auf dem gerade aufgenommen wird.
+    way: Mutex<&'static str>,
+    /// Hält, wer gerade umschaltet. F8 und die Wache können denselben Hänger zugleich bemerken.
+    switching: Mutex<()>,
     /// Aufgenommen wird der Bildschirm, und gerade liegt etwas anderes vor dem Spiel.
     covered: AtomicBool,
     /// Dem Puffer fehlt deshalb das Ende, weiter geht es erst mit dem nächsten Keyframe.
@@ -129,7 +134,9 @@ impl Recorder {
             last_picture: Mutex::new(None),
             tape: Mutex::new(None),
             blocked: Mutex::new(None),
-            hidden: Mutex::new(Vec::new()),
+            missed: Mutex::new(Vec::new()),
+            way: Mutex::new(""),
+            switching: Mutex::new(()),
             place: Mutex::default(),
             covered: AtomicBool::new(false),
             cut_off: AtomicBool::new(false),
@@ -264,7 +271,8 @@ impl Recorder {
                 let s = self.settings.lock().unwrap();
                 (s.source.clone(), s.games.clone())
             };
-            let now = watcher.resolve(&source, &games, &self.hidden.lock().unwrap().clone());
+            let hidden: Vec<u32> = self.missed.lock().unwrap().iter().filter(|(_, way)| *way == WINDOW).filter_map(|(pid, _)| *pid).collect();
+            let now = watcher.resolve(&source, &games, &hidden);
             // Nur übernehmen, was zweimal hintereinander gilt: Beim Start wechseln Spiele oft kurz Fenster
             // und Größe. Und eine laufende Aufnahme soll kein Fensterwechsel zerteilen.
             let stable = before == now;
@@ -338,6 +346,7 @@ impl Recorder {
                 *self.place.lock().unwrap() = new.rect;
             }
             *target = now;
+            self.missed.lock().unwrap().retain(|(pid, _)| pid.is_some());
         }
         restart
     }
@@ -440,8 +449,10 @@ impl Recorder {
         }
     }
 
-    /// Bewegt sich auf dem Bildschirm gerade etwas, in der Aufnahme aber nicht? Die Antwort dauert nur länger, wenn es danach aussieht.
+    /// Bewegt sich auf dem Bildschirm gerade etwas, in der Aufnahme aber nicht? Dann geht es auch gleich auf einem anderen Weg
+    /// weiter. Die Antwort dauert nur länger, wenn es danach aussieht.
     pub fn stuck(&self) -> bool {
+        let epoch = self.epoch.load(Ordering::Relaxed);
         let Some(target) = self.target.lock().unwrap().clone() else { return false };
         let mut check = sight::Check::default();
         for pause in [0, 1500, 1500, 1500, 1500] {
@@ -451,7 +462,10 @@ impl Recorder {
                 return false;
             }
             match self.look(&mut check) {
-                Some(Look::Wrong) => return true,
+                Some(Look::Wrong) => {
+                    self.lost(&target, epoch);
+                    return true;
+                }
                 Some(Look::Unclear) => {}
                 _ => return false,
             }
@@ -459,37 +473,50 @@ impl Recorder {
         false
     }
 
-    /// Nimmt das Spiel ab jetzt auf dem nächsten Weg auf: vom Bildschirm statt aus seinem Fenster. `false`, wenn es keinen mehr gibt.
-    fn next_way(&self, target: &Target) -> bool {
-        let placed = Target { rect: *self.place.lock().unwrap(), ..target.clone() };
-        let (Some(pid), Some(screen)) = (target.pid, sources::screen_behind(&placed)) else { return false };
-        capture::log(&format!("{}: ab jetzt {:?}", target.game.as_deref().unwrap_or_default(), screen.grab));
-        self.hidden.lock().unwrap().push(pid);
-        *self.place.lock().unwrap() = screen.rect;
-        self.target.lock().unwrap().replace(screen);
+    /// Nimmt `target` ab jetzt auf dem nächsten Weg auf, denn auf `way` kam nichts an. `false`, wenn es keinen mehr gibt.
+    fn next_way(&self, target: &Target, way: &'static str) -> bool {
+        let next = if way == WINDOW {
+            sources::screen_behind(&Target { rect: *self.place.lock().unwrap(), ..target.clone() })
+        } else {
+            let missed = self.missed.lock().unwrap();
+            let left = capture::ways(target).iter().any(|other| *other != way && !missed.contains(&(target.pid, other)));
+            left.then(|| target.clone())
+        };
+        let Some(next) = next else { return false };
+        capture::log(&format!("{}: nicht mehr über {way}, sondern {:?}", target.game.as_deref().unwrap_or_default(), next.grab));
+        self.missed.lock().unwrap().push((target.pid, way));
+        if way == WINDOW {
+            *self.place.lock().unwrap() = next.rect;
+            self.target.lock().unwrap().replace(next);
+        }
         self.interrupt();
         true
     }
 
     /// Im Bild fehlt das Spiel. Nimmt es anders auf oder sagt, was hilft. `true` heißt, es geht anders weiter.
-    fn lost(&self, target: &Target, game: &str) -> bool {
+    /// `epoch` ist die der Aufnahme, um die es geht: Hat inzwischen schon jemand umgeschaltet, fiele sonst ein Weg aus.
+    fn lost(&self, target: &Target, epoch: u64) -> bool {
+        let one_at_a_time = self.switching.lock().unwrap();
+        if self.epoch.load(Ordering::Relaxed) != epoch {
+            return true;
+        }
         if let Some(tape) = self.tape.lock().unwrap().as_mut() {
             // Zwischen zwei Blicken liegen höchstens zwölf Sekunden. War bei einer längeren noch keiner gut, lag das Spiel
             // meist nur im Hintergrund, und sie kann trotzdem etwas zeigen.
             let short = tape.started.elapsed() < Duration::from_secs(30);
             tape.picture = if tape.picture == Picture::Unchecked && short { Picture::Wrong } else { Picture::Stuck };
         }
-        let switched = self.next_way(target);
+        let way = *self.way.lock().unwrap();
+        let switched = self.next_way(target, way);
         self.ring.lock().unwrap().clear();
+        let game = target.game.as_deref().unwrap_or_default();
         if switched {
-            self.announce(&say!(
-                "Das Bild von {game} kam nicht an. Jetzt nimmt clipper es vom Bildschirm auf.",
-                "The picture of {game} didn't arrive. clipper now records it from the display."
-            ));
+            self.announce(&say!("Das Bild von {game} hing. clipper nimmt es jetzt anders auf.", "The picture of {game} was stuck. clipper now records it differently."));
             return true;
         }
         self.no_picture(game);
         self.blank.store(true, Ordering::Relaxed);
+        drop(one_at_a_time);
         if let Some(tape) = self.stop_tape() {
             (self.on_tape_cut)(tape);
         }
@@ -515,9 +542,25 @@ impl Recorder {
     }
 
     /// Achtet darauf, dass vom Spiel wirklich das ankommt, was zu sehen ist.
-    fn watch_picture(&self, target: &Target, game: &str, stopped: &Receiver<()>) {
+    fn watch_picture(&self, target: &Target, game: &str, epoch: u64, stopped: &Receiver<()>) {
         let (mut check, mut pause) = (sight::Check::default(), 3);
-        while stopped.recv_timeout(Duration::from_secs(pause)) == Err(RecvTimeoutError::Timeout) {
+        let mut early: Option<Instant> = None;
+        loop {
+            // Läuft alles, ist der nächste Blick weit weg. Steht das Bild plötzlich, kommt er gleich. In ruhigen Spielen sieht es
+            // oft so aus, und jeder Blick kostet etwas.
+            for _ in 0..pause {
+                if stopped.recv_timeout(Duration::from_secs(1)) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+                if !check.moving() || early.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+                    continue;
+                }
+                let still = self.ring.lock().unwrap().still();
+                if still.is_some_and(|since| since.elapsed() > Duration::from_secs(2)) {
+                    (check, early) = (sight::Check::default(), Some(Instant::now()));
+                    break;
+                }
+            }
             if self.live().is_err() || !sources::in_front(target) {
                 (check, pause) = (sight::Check::default(), 3);
                 continue;
@@ -538,7 +581,7 @@ impl Recorder {
                 Look::Dark => {
                     self.no_picture(game);
                 }
-                Look::Wrong if self.lost(target, game) => return,
+                Look::Wrong if self.lost(target, epoch) => return,
                 // Weiter geschaut wird, falls doch noch etwas kommt.
                 Look::Wrong => {
                     pause = 12;
@@ -554,6 +597,8 @@ impl Recorder {
         let mut known = Vec::new();
         let mut wish = None;
         let mut misses = 0;
+        // Wie oft in Folge nur der langsame Weg ging.
+        let mut slow = 0;
         loop {
             if self.paused() {
                 self.ring.lock().unwrap().clear();
@@ -583,17 +628,27 @@ impl Recorder {
             if wish.replace(settings.encoder) != Some(settings.encoder) {
                 known.clear();
             }
-            match capture::detect(&settings, &target, &mut known, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
+            let skip: Vec<&str> = self.missed.lock().unwrap().iter().filter(|(pid, _)| *pid == target.pid).map(|(_, way)| *way).collect();
+            // Ging es schon einmal schnell, lohnt es sich, kurz darauf zu warten.
+            let hurry = known.is_empty() || misses > 1;
+            match capture::detect(&settings, &target, &mut known, &skip, hurry, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
                 Ok(video) => {
                     misses = 0;
+                    slow = if video.slow() { slow + 1 } else { 0 };
                     capture::log(&format!("Nimmt auf: {:?} {:?} mit {}", target.grab, target.rect, video.label));
+                    *self.way.lock().unwrap() = video.way;
                     let result = std::thread::scope(|scope| {
                         let (_running, stopped) = channel();
+                        let (_recording, done) = channel();
+                        let (target, settings, skip) = (&target, &settings, &skip);
                         if let Some(game) = &target.game {
-                            let target = &target;
-                            scope.spawn(move || self.watch_picture(target, game, &stopped));
+                            scope.spawn(move || self.watch_picture(target, game, epoch, &stopped));
                         }
-                        self.record(&video, &settings, &target, epoch)
+                        if slow > 0 {
+                            let pause = Duration::from_secs(30) * 2u32.pow((slow - 1).min(4));
+                            scope.spawn(move || self.watch_for_speed(target, settings, skip, epoch, pause, &done));
+                        }
+                        self.record(&video, settings, target, epoch)
                     });
                     *self.last_picture.lock().unwrap() = None;
                     self.rate.store(0, Ordering::Relaxed);
@@ -618,9 +673,9 @@ impl Recorder {
                 Err(DetectError::NothingWorks) if self.epoch.load(Ordering::Relaxed) != epoch => misses = 0,
                 Err(DetectError::NothingWorks) => {
                     // Beim Laden eines Spiels ist der PC oft so beschäftigt, dass es nicht gleich klappt. Und am Sperrbildschirm
-                    // geht gar nichts, das liegt nicht am Spiel. Der Bildschirm selbst hat keinen besseren Ersatz als sich.
+                    // geht gar nichts, das liegt nicht am Spiel. Beim Bildschirm kommt danach der langsame Weg dran.
                     misses += 1;
-                    if misses > 2 && matches!(target.grab, Grab::Window { .. }) && sources::in_front(&target) && self.next_way(&target) {
+                    if misses > 2 && matches!(target.grab, Grab::Window { .. }) && sources::in_front(&target) && self.next_way(&target, WINDOW) {
                         misses = 0;
                         continue;
                     }
@@ -628,6 +683,26 @@ impl Recorder {
                     self.wait(epoch, Duration::from_secs(if misses > 2 { 5 } else { 1 }));
                 }
             }
+        }
+    }
+
+    /// Nimmt gerade der langsame Weg auf, obwohl es noch andere gibt? Dann geht es auf einem schnellen weiter, sobald einer klappt.
+    fn watch_for_speed(&self, target: &Target, settings: &Settings, skip: &[&str], epoch: u64, mut pause: Duration, done: &Receiver<()>) {
+        let skip = [skip, &[capture::SLOW]].concat();
+        if capture::ways(target).iter().all(|way| skip.contains(way)) {
+            return;
+        }
+        while done.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
+            // Umschalten beendet eine Aufnahme, und lieber ruckelt sie als dass sie aufhört.
+            if self.taping_seconds().is_some() {
+                continue;
+            }
+            let over = || self.epoch.load(Ordering::Relaxed) != epoch || done.try_recv() == Err(TryRecvError::Disconnected);
+            if capture::detect(settings, target, &mut Vec::new(), &skip, false, &over).is_ok() && !over() {
+                capture::log("Es geht wieder schnell");
+                return self.interrupt();
+            }
+            pause = (pause * 2).min(Duration::from_secs(600));
         }
     }
 
@@ -660,7 +735,8 @@ impl Recorder {
                 (recent, tick) = (0, Instant::now());
             }
             if since.elapsed() > Duration::from_secs(60) {
-                capture::log(&format!("{:.0} von {} Bildern pro Sekunde", frames as f64 / since.elapsed().as_secs_f64(), settings.fps));
+                let copies = if video.slow() { ", viele davon Kopien" } else { "" };
+                capture::log(&format!("{:.0} von {} Bildern pro Sekunde{copies}", frames as f64 / since.elapsed().as_secs_f64(), settings.fps));
                 (frames, since) = (0, Instant::now());
             }
             let covered = self.covered.load(Ordering::Relaxed);
@@ -686,7 +762,7 @@ impl Recorder {
             if keyframe && !running {
                 running = true;
                 *self.filled.lock().unwrap() = self.game();
-                self.set(Status::Recording { encoder: video.encoder, width, height });
+                self.set(Status::Recording { encoder: video.encoder, width, height, slow: video.slow() });
             }
             self.write_tape(packet, starts_picture(packet) || dropped.is_some(), keyframe, &header);
             true
@@ -799,7 +875,7 @@ mod tests {
     #[test]
     fn what_covered_the_game_is_gone_without_another_picture() {
         let recorder = Recorder::new(Settings::default(), std::sync::mpsc::channel().0, |_| {});
-        recorder.set(Status::Recording { encoder: Encoder::Cpu, width: 1, height: 1 });
+        recorder.set(Status::Recording { encoder: Encoder::Cpu, width: 1, height: 1, slow: false });
         tape(&recorder, Picture::Good);
         let pending = || recorder.tape.lock().unwrap().as_ref().unwrap().pending.len();
         recorder.tape.lock().unwrap().as_mut().unwrap().pending.push_back((Instant::now(), vec![1]));
@@ -848,19 +924,36 @@ mod tests {
         let (sent, tapes) = channel();
         let recorder = Recorder::new(Settings { overlay: false, ..Settings::default() }, std::sync::mpsc::channel().0, move |tape| sent.send(tape.picture).unwrap());
         // Für diesen Weg gibt es keinen Ersatz mehr.
-        let target = game(Grab::Area { x: 0, y: 0, fast: false }, 8, "Spiel");
+        let target = game(Grab::Screen { handle: 1, primary: false }, 8, "Spiel");
         recorder.retarget(Some(target.clone()));
+        *recorder.way.lock().unwrap() = capture::SLOW;
+        recorder.missed.lock().unwrap().push((target.pid, "gfx"));
         *recorder.filled.lock().unwrap() = Some("Spiel".into());
         let path = std::env::temp_dir().join(format!("clipper-leer-{}", std::process::id()));
         for (before, after) in [(Picture::Unchecked, Picture::Wrong), (Picture::Good, Picture::Stuck)] {
             tape(&recorder, before);
             recorder.tape.lock().unwrap().as_mut().unwrap().file = Some(BufWriter::new(File::create(&path).unwrap()));
-            assert!(!recorder.lost(&target, "Spiel"));
+            assert!(!recorder.lost(&target, recorder.epoch.load(Ordering::Relaxed)));
             assert_eq!(tapes.try_recv(), Ok(after));
         }
         std::fs::remove_file(path).unwrap();
         assert!(recorder.cut(|_| Some(Vec::new())).is_err());
         assert_eq!(recorder.blocked.lock().unwrap().as_ref().unwrap().game, "Spiel");
+    }
+
+    /// F8 und die Wache bemerken denselben Hänger. Umgeschaltet wird einmal, sonst fiele ein Weg aus, der vielleicht geht.
+    #[test]
+    fn one_hang_switches_only_once() {
+        let recorder = Recorder::new(Settings { overlay: false, ..Settings::default() }, std::sync::mpsc::channel().0, |_| {});
+        let target = game(Grab::Screen { handle: 1, primary: true }, 8, "Spiel");
+        recorder.retarget(Some(target.clone()));
+        *recorder.way.lock().unwrap() = "gfx";
+        let epoch = recorder.epoch.load(Ordering::Relaxed);
+        assert!(recorder.lost(&target, epoch) && recorder.lost(&target, epoch));
+        assert_eq!(*recorder.missed.lock().unwrap(), [(Some(8), "gfx")]);
+        // Ein anderes Spiel fängt wieder beim besten Weg an, dieses hier nicht.
+        recorder.retarget(Some(game(Grab::Screen { handle: 1, primary: true }, 9, "Anderes")));
+        assert_eq!(recorder.missed.lock().unwrap().len(), 1);
     }
 
     #[test]

@@ -5,6 +5,8 @@ import * as settings from "./settings.js";
 
 let view = null;
 let suggestion = null;
+/** Den Hinweis zur langsamen Aufnahme hat jemand schon gelesen. */
+let slowKnown = false;
 
 function statusText({ status, buffered, buffer_seconds, game, taping }) {
   const what = game ? `${game}: ` : "";
@@ -56,6 +58,11 @@ function noticeFor({ status, active: s, taken, update, blocked }) {
     return [t("Die CPU nimmt auf, weil es mit deiner Grafikkarte nicht klappt. Das kostet FPS im Spiel. Oft hilft ein neuer Grafiktreiber."),
       el("button", { className: "quiet", onclick: () => { localStorage.cpuKnown = 1; draw(); } }, t("Verstanden"))];
   }
+  if (!status.slow) slowKnown = false;
+  else if (!slowKnown) {
+    return [t("clipper nimmt gerade langsam auf, Clips können ruckeln. Sobald es geht, wechselt es von selbst zurück. Im Spiel hilft oft „Randlos“ (Borderless)."),
+      el("button", { className: "quiet", onclick: () => { slowKnown = true; draw(); } }, t("Verstanden"))];
+  }
   return null;
 }
 
@@ -66,7 +73,8 @@ function draw() {
   document.body.classList.toggle("taping", taping != null);
   $("status").textContent = statusText(view);
   $("status").title = recording ? `${status.width} × ${status.height}, ${settings.encoderName(status.encoder)}` : "";
-  $("rate").textContent = recording && rate ? t`${Math.min(rate, s.fps)} von ${s.fps} fps` : "";
+  // Auf dem langsamen Weg sind viele Bilder nur Kopien, die Zahl sähe zu gut aus.
+  $("rate").textContent = status.slow ? t("langsame Aufnahme") : recording && rate ? t`${Math.min(rate, s.fps)} von ${s.fps} fps` : "";
   $("strip").setAttribute("aria-label", t`${Math.floor(buffered)} von ${buffer_seconds} Sekunden im Puffer`);
   $("fill").style.width = `${(100 * buffered) / buffer_seconds}%`;
   // Ist der Puffer länger als jede Taste, gibt es eine Marke für alles.

@@ -431,10 +431,15 @@ impl std::fmt::Display for Check {
 }
 
 impl Check {
+    /// War beim letzten Blick alles in Bewegung?
+    pub fn moving(&self) -> bool {
+        self.quiet == 0
+    }
+
     /// Sekunden bis zum nächsten Blick. Läuft alles, genügt es selten.
     pub fn pause(&self) -> u64 {
         match (self.proofs, self.quiet) {
-            (1.., _) => 3,
+            (1.., _) => 2,
             (0, 0) => 12,
             (0, quiet) => (3 * u64::from(quiet)).min(12),
         }
@@ -821,6 +826,24 @@ mod tests {
         let mut check = Check::default();
         check.look(black(), || None);
         assert_eq!(check.look(picture(900), || unreachable!()), Look::Moves);
+    }
+
+    /// Steht das Bild, sieht das schon der Puffer an der Größe der Bilder, mit dem echten Encoder und samt Ton.
+    #[test]
+    fn the_buffer_notices_a_still_picture() {
+        let still = |source: &str| {
+            let args = "-f lavfi -i sine -shortest -c:v libx264 -preset superfast -tune zerolatency -threads 4 -b:v 8M -maxrate 8M -bufsize 8M \
+                -pix_fmt yuv420p -g 120 -force_key_frames expr:gte(t,n_forced) -bf 0 -c:a aac -f mpegts -";
+            let stream = Command::new("ffmpeg").args("-loglevel error -f lavfi -i".split(' ')).arg(source).args(args.split_whitespace()).output().unwrap().stdout;
+            let mut ring = Ring::new(Duration::from_secs(60));
+            stream.as_chunks::<PACKET>().0.iter().for_each(|p| { ring.push(p); });
+            ring.still().is_some()
+        };
+        assert!(still("mandelbrot=s=640x360:r=60,trim=end_frame=1,loop=300:1"));
+        assert!(still("mandelbrot=s=640x360:r=60,trim=duration=3,tpad=stop_duration=3:stop_mode=clone"));
+        assert!(!still("mandelbrot=s=640x360:r=60,trim=duration=4"));
+        // Zuletzt bewegt es sich wieder.
+        assert!(!still("testsrc2=s=640x360:r=60:d=4,tpad=start_duration=3:start_mode=clone"));
     }
 
     #[test]
