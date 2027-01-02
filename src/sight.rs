@@ -564,6 +564,12 @@ pub enum Content {
     Stuck { from: usize },
 }
 
+/// Zeigen die letzten beiden Abschnitte dasselbe?
+pub fn calm(ts: &[Chunk]) -> bool {
+    let [header, .., before, last] = ts else { return false };
+    thumbs(&[header, first_picture(before), first_picture(last)]).is_ok_and(|pictures| matches!(&pictures[..], [a, b] if same(a, b)))
+}
+
 /// Das neueste Bild in `ts`.
 pub fn newest(ts: &[Chunk]) -> io::Result<Vec<u8>> {
     let [header, .., last] = ts else { return Ok(Vec::new()) };
@@ -837,13 +843,15 @@ mod tests {
             let stream = Command::new("ffmpeg").args("-loglevel error -f lavfi -i".split(' ')).arg(source).args(args.split_whitespace()).output().unwrap().stdout;
             let mut ring = Ring::new(Duration::from_secs(60));
             stream.as_chunks::<PACKET>().0.iter().for_each(|p| { ring.push(p); });
-            ring.still().is_some()
+            (ring.still().is_some(), calm(&ring.snapshot(Duration::from_secs(2)).unwrap()))
         };
-        assert!(still("mandelbrot=s=640x360:r=60,trim=end_frame=1,loop=300:1"));
-        assert!(still("mandelbrot=s=640x360:r=60,trim=duration=3,tpad=stop_duration=3:stop_mode=clone"));
-        assert!(!still("mandelbrot=s=640x360:r=60,trim=duration=4"));
+        assert_eq!((true, true), still("mandelbrot=s=640x360:r=60,trim=end_frame=1,loop=300:1"));
+        assert_eq!((true, true), still("mandelbrot=s=640x360:r=60,trim=duration=3,tpad=stop_duration=3:stop_mode=clone"));
+        assert_eq!((false, false), still("mandelbrot=s=640x360:r=60,trim=duration=4"));
         // Zuletzt bewegt es sich wieder.
-        assert!(!still("testsrc2=s=640x360:r=60:d=4,tpad=start_duration=3:start_mode=clone"));
+        assert!(!still("testsrc2=s=640x360:r=60:d=4,tpad=start_duration=3:start_mode=clone").0);
+        // Ein Schwenk sieht nach der Größe der Bilder oft still aus. Dann zählt der Vergleich.
+        assert!(!still("mandelbrot=s=1280x360:r=60,trim=end_frame=1,loop=300:1,crop=640:360:'mod(t*60,640)':0").1);
     }
 
     #[test]
