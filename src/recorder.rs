@@ -83,6 +83,13 @@ pub struct Blocked {
     ticked: Vec<String>,
 }
 
+/// Ein laufendes Spiel. Beim ganzen Bildschirm als Quelle gibt es keinen Prozess dazu.
+type Key = (Option<u32>, Option<String>);
+
+fn key(target: &Target) -> Key {
+    (target.pid, target.game.clone())
+}
+
 pub struct Recorder {
     pub settings: Arc<Mutex<Settings>>,
     pub status: Mutex<Status>,
@@ -104,10 +111,10 @@ pub struct Recorder {
     missed: Mutex<Vec<(Option<u32>, &'static str)>>,
     /// Der Weg, auf dem gerade aufgenommen wird.
     way: Mutex<&'static str>,
-    /// Programm und Variante, die dort beim Vergleich die meisten Bilder schaffte.
-    smoothest: Mutex<Option<(Option<u32>, String)>>,
-    /// Programm und wie oft dafür schon verglichen wurde.
-    compared: Mutex<(Option<u32>, u32)>,
+    /// Spiel und Variante, die dort beim Vergleich die meisten Bilder schaffte.
+    smoothest: Mutex<Option<(Key, String)>>,
+    /// Spiel, für das zuletzt verglichen wurde, ab wann es wieder darf und die Pause danach.
+    compared: Mutex<Option<(Key, Instant, Duration)>>,
     /// Hält, wer gerade umschaltet. F8 und die Wache können denselben Hänger zugleich bemerken.
     switching: Mutex<()>,
     /// Wann zuletzt ein hängendes Bild auffiel. Was davor aus dem Puffer kam, ist verdächtig, auch wenn es inzwischen wieder läuft.
@@ -143,7 +150,7 @@ impl Recorder {
             missed: Mutex::new(Vec::new()),
             way: Mutex::new(""),
             smoothest: Mutex::new(None),
-            compared: Mutex::new((None, 0)),
+            compared: Mutex::new(None),
             switching: Mutex::new(()),
             lost_at: Mutex::new(None),
             place: Mutex::default(),
@@ -524,6 +531,10 @@ impl Recorder {
             tape.picture = if tape.picture == Picture::Unchecked && short { Picture::Wrong } else { Picture::Stuck };
         }
         let way = *self.way.lock().unwrap();
+        // Der Bildschirm war nur flüssiger. Hängt er, ist das Fenster des Spiels wieder die bessere Wahl.
+        if way != WINDOW && self.smoothest.lock().unwrap().take_if(|(game, _)| *game == key(target)).is_some() {
+            self.missed.lock().unwrap().retain(|missed| *missed != (target.pid, WINDOW));
+        }
         let switched = self.next_way(target, way);
         self.ring.lock().unwrap().clear();
         let game = target.game.as_deref().unwrap_or_default();
@@ -657,7 +668,7 @@ impl Recorder {
             // Ging es schon einmal schnell, lohnt es sich, kurz darauf zu warten.
             let hurry = known.is_empty() || misses > 1;
             // Gilt nur für dieses Spiel: Für andere ist meist ein sparsamerer Weg flüssig genug.
-            let mut smoothest: Vec<String> = self.smoothest.lock().unwrap().iter().filter(|(pid, _)| *pid == target.pid).map(|(_, label)| label.clone()).collect();
+            let mut smoothest: Vec<String> = self.smoothest.lock().unwrap().iter().filter(|(game, _)| *game == key(&target)).map(|(_, label)| label.clone()).collect();
             let known = if smoothest.is_empty() { &mut known } else { &mut smoothest };
             match capture::detect(&settings, &target, known, &skip, hurry, &|| self.epoch.load(Ordering::Relaxed) != epoch) {
                 Ok(video) => {
@@ -754,47 +765,53 @@ impl Recorder {
             if poor < 5 {
                 continue;
             }
-            poor = 0;
-            {
-                let mut compared = self.compared.lock().unwrap();
-                if compared.0 != target.pid {
-                    *compared = (target.pid, 0);
-                }
-                // Zweimal reicht: Beim ersten Mal lädt das Spiel vielleicht nur. Läuft es selbst so langsam, hilft kein anderer Weg.
-                if compared.1 == 2 {
-                    return;
-                }
-                compared.1 += 1;
+            let last = self.compared.lock().unwrap().clone().filter(|(game, ..)| *game == key(target));
+            if last.as_ref().is_some_and(|(_, next, _)| Instant::now() < *next) {
+                continue;
             }
+            poor = 0;
             let over = || self.epoch.load(Ordering::Relaxed) != epoch || done.try_recv() == Err(TryRecvError::Disconnected);
-            if let Some((next, label)) = self.smoother(video, settings, target, &over) {
-                while self.taping_seconds().is_some() && done.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {}
+            let found = self.smoother(video, settings, target, &over);
+            if over() {
+                return;
+            }
+            // Vielleicht lud das Spiel nur. Läuft es selbst so langsam, hilft kein anderer Weg, also immer seltener.
+            let pause = last.map_or(Duration::from_secs(120), |(.., pause)| (pause * 2).min(Duration::from_secs(1800)));
+            *self.compared.lock().unwrap() = Some((key(target), Instant::now() + pause, pause));
+            let Some((next, label)) = found else { continue };
+            loop {
+                while self.taping_seconds().is_some() {
+                    if done.recv_timeout(Duration::from_secs(1)) != Err(RecvTimeoutError::Timeout) {
+                        return;
+                    }
+                }
                 // Der Puffer beginnt gleich neu. Ein Auto-Clip muss vorher fertig sein.
                 let _ = self.reports.send(Report::Over(Instant::now()));
                 if done.recv_timeout(moments::AFTER + Duration::from_secs(2)) != Err(RecvTimeoutError::Timeout) {
                     return;
                 }
                 let _one_at_a_time = self.switching.lock().unwrap();
-                if over() || self.taping_seconds().is_some() {
+                if over() {
                     return;
                 }
-                capture::log(&format!("Nimmt ab jetzt die flüssigste Variante: {label}"));
-                *self.smoothest.lock().unwrap() = Some((target.pid, label));
-                if next.grab == target.grab {
-                    self.interrupt();
-                } else {
-                    self.next_way(target, WINDOW);
+                if self.taping_seconds().is_none() {
+                    capture::log(&format!("Nimmt ab jetzt die flüssigste Variante: {label}"));
+                    *self.smoothest.lock().unwrap() = Some((key(target), label));
+                    if next.grab == target.grab {
+                        self.interrupt();
+                    } else {
+                        self.next_way(target, WINDOW);
+                    }
+                    return;
                 }
-                return;
-            }
-            if done.recv_timeout(Duration::from_secs(120)) != Err(RecvTimeoutError::Timeout) {
-                return;
             }
         }
     }
 
     /// Misst alle Varianten nacheinander, die laufende davor und danach. Alles steht im Protokoll.
+    /// Ein Wechsel leert den Puffer, also muss sich die Variante deutlich abheben.
     fn smoother(&self, video: &capture::Video, settings: &Settings, target: &Target, over: &dyn Fn() -> bool) -> Option<(Target, String)> {
+        const LEAD: f64 = 1.2;
         let place = *self.place.lock().unwrap();
         let screen = sources::screen_behind(&Target { rect: place, ..target.clone() });
         let pace = |target: &Target, video: &capture::Video, encode: bool| {
@@ -805,9 +822,14 @@ impl Recorder {
         };
         let before = pace(target, video, true);
         pace(target, video, false);
+        let enough = |pace: f64| pace >= 0.9 * settings.fps as f64 && pace > before * LEAD;
         let missed = self.missed.lock().unwrap().clone();
         let mut best: Option<(f64, Target, String)> = None;
         for target in [Some(target.clone()), screen].into_iter().flatten() {
+            // Vom Bildschirm käme auch mit, was vor dem Spiel liegt. Das lohnt nur, wenn es aus dem Fenster nicht flüssig geht.
+            if best.as_ref().is_some_and(|(most, ..)| enough(*most)) {
+                break;
+            }
             for other in capture::fast(settings, &target, video.encoder) {
                 if over() {
                     return None;
@@ -816,14 +838,14 @@ impl Recorder {
                     continue;
                 }
                 let pace = pace(&target, &other, true);
-                if best.as_ref().is_none_or(|(most, ..)| pace > *most) {
+                if best.as_ref().is_none_or(|(most, from, _)| pace > if from.grab == target.grab { *most } else { *most * LEAD }) {
                     best = Some((pace, target.clone(), other.label));
                 }
             }
         }
-        let after = pace(target, video, true);
+        let now = before.max(pace(target, video, true));
         let (most, target, label) = best?;
-        (!over() && most > before.max(after) * 1.2).then_some((target, label))
+        (!over() && now > 0.0 && most > now * LEAD).then_some((target, label))
     }
 
     fn record(&self, video: &capture::Video, settings: &Settings, target: &Target, epoch: u64) -> std::io::Result<()> {
@@ -1098,6 +1120,21 @@ mod tests {
         // Ein anderes Spiel fängt wieder beim besten Weg an, dieses hier nicht.
         recorder.retarget(Some(game(Grab::Screen { handle: 1, primary: true }, 9, "Anderes")));
         assert_eq!(recorder.missed.lock().unwrap().len(), 1);
+    }
+
+    /// Nahm clipper den Bildschirm nur, weil er flüssiger war, geht es nach einem Hänger wieder aus dem Fenster.
+    #[test]
+    fn a_hang_on_the_smoothest_way_frees_the_window_again() {
+        for (chosen, left) in [(8, vec![(Some(8), "gfx")]), (9, vec![(Some(8), WINDOW), (Some(8), "gfx")])] {
+            let recorder = Recorder::new(Settings { overlay: false, ..Settings::default() }, std::sync::mpsc::channel().0, |_| {});
+            let target = game(Grab::Screen { handle: 1, primary: true }, 8, "Spiel");
+            recorder.retarget(Some(target.clone()));
+            *recorder.way.lock().unwrap() = "gfx";
+            recorder.missed.lock().unwrap().push((Some(8), WINDOW));
+            *recorder.smoothest.lock().unwrap() = Some(((Some(chosen), Some("Spiel".into())), "gfx/Nvenc/gpu".into()));
+            recorder.lost(&target, recorder.epoch.load(Ordering::Relaxed));
+            assert_eq!(*recorder.missed.lock().unwrap(), left);
+        }
     }
 
     #[test]
