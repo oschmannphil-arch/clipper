@@ -7,7 +7,6 @@ let view = null;
 let suggestion = null;
 /** Den Hinweis zur langsamen Aufnahme hat jemand schon gelesen. */
 let slowKnown = false;
-let serviceKnown = false;
 
 function statusText({ status, buffered, buffer_seconds, game, taping }) {
   const what = game ? `${game}: ` : "";
@@ -43,10 +42,10 @@ function noticeFor({ status, active: s, taken, update, blocked, capture_service 
       el("button", { className: "quiet", onclick: settings.showChangelog }, t("Was ist neu"))];
   }
   if (capture_service === "restart") return [t("Der Windows-Dienst für flüssige Aufnahmen ist wieder an. Starte jetzt noch den PC neu.")];
-  if (capture_service === "off" && !serviceKnown) {
+  if (capture_service === "off" && !localStorage.serviceKnown) {
     return [t("Der Windows-Dienst für flüssige Aufnahmen ist abgeschaltet, oft durch ein Optimierungs-Tool. Clips können deshalb ruckeln."),
       el("button", { onclick: () => attempt("enable_capture_service").then(refreshState) }, t("Einschalten")),
-      el("button", { className: "quiet", onclick: () => { serviceKnown = true; draw(); } }, t("Nicht jetzt"))];
+      el("button", { className: "quiet", onclick: () => { localStorage.serviceKnown = 1; draw(); } }, t("Nicht jetzt"))];
   }
   if (taken.length) return [t`${taken.map(keyName).join(t(" und "))} ist schon von einem anderen Programm belegt. Wähle in den Einstellungen eine andere Taste.`];
   if (status.state === "recording" && s.encoder !== "auto" && s.encoder !== status.encoder) {
