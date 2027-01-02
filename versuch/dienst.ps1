@@ -12,7 +12,9 @@ function Probe($wer, $who) {
     for ($i = 0; $i -lt 30 -and -not (Test-Path lauf.txt); $i++) { Start-Sleep -Milliseconds 500 }
     $lage = Lage; if (-not $p.HasExited) { & taskkill /F /T /PID $p.Id *> $null }
     $all = "$(Get-Content err.txt -Raw -ErrorAction Ignore)"; $code = "$(Get-Content lauf.txt -ErrorAction Ignore)"
-    "MESSUNG $wer | $(if ($all -match '[^\]\n]*0x[0-9A-Fa-f]{8}\)') { $Matches[0].Trim() } elseif ($code) { "$code$(($all -replace '\s+', ' ')[0..160] -join '')" } else { 'keine Bilder in 15 s' }) | $lage"
+    $found = [regex]::Match($all, '[^\n]*0x[0-9A-Fa-f]{8}.')
+    $text = if ($found.Success) { $found.Value.Trim() } elseif ($code) { $code + ($all -replace '\s+', ' ') } else { 'keine Bilder in 15 s' }
+    'MESSUNG ' + $wer + ' | ' + $text.Substring(0, [Math]::Min(170, $text.Length)) + ' | ' + $lage
 }
 function Konto($name) { New-LocalUser $name -Password $secret | Out-Null; Add-LocalGroupMember -SID S-1-5-32-545 -Member $name; [pscredential]::new("$env:COMPUTERNAME\$name", $secret) }
 "MESSUNG Windows $([Environment]::OSVersion.Version) $((Get-CimInstance Win32_OperatingSystem).Caption)"
