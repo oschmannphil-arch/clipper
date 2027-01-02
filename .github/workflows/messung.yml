@@ -10,7 +10,9 @@ jobs:
       - run: choco install ffmpeg --version 8.1 --no-progress -y | Select-Object -Last 1
       - shell: pwsh
         run: |
-          New-Item -ItemType Directory C:\v | Out-Null
+          New-Item -ItemType Directory C:\v, mit | Out-Null
+          Copy-Item (Get-ChildItem C:/ProgramData/chocolatey/lib/ffmpeg -Recurse -Filter ffmpeg.exe)[0].FullName mit
+          gcc -O1 -shared -o mit/d3d11.dll versuch/d3d11.c -ldxguid
           gcc -O1 versuch/vorrang.c -o C:\v\vorrang.exe -ladvapi32
           icacls C:\v /grant "*S-1-1-0:(OI)(CI)F" | Out-Null
           C:\v\vorrang.exe C:\v\admin.txt admin

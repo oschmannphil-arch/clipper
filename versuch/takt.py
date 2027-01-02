@@ -1,6 +1,6 @@
 # Passt der Zeitstempel jedes Bildes zu dem, was darauf zu sehen ist?
 import subprocess, time, statistics as st, os, glob, sys
-F = glob.glob('C:/ProgramData/chocolatey/lib/ffmpeg/**/ffmpeg.exe', recursive=True)[0]; P = F.replace('ffmpeg.exe', 'ffprobe.exe')
+F = glob.glob('C:/ProgramData/chocolatey/lib/ffmpeg/**/ffmpeg.exe', recursive=True)[0]; P = F.replace('ffmpeg.exe', 'ffprobe.exe'); M = 'mit/ffmpeg.exe'
 ABOVE, NORMAL, BELOW = 0x8000, 0x20, 0x4000
 def run(hogs, prio, way, new):
     game = subprocess.Popen(['uhr.exe', str(hogs)], stdout=subprocess.PIPE, text=True); hwnd = game.stdout.readline().strip(); time.sleep(1.5)
@@ -8,8 +8,8 @@ def run(hogs, prio, way, new):
     zero = time.time() + 0.2
     if new: stamp = f"settb=1/1000000,setpts='st(1,time(0)-T);st(0,if(gt(ld(1),ld(0)+1),ld(1),min(ld(0)+2e-5,ld(1))));(T+ld(0)-{zero:.6f})/TB',trim=start=0"
     else: stamp = f'settb=1/1000000,setpts=(time(0)-{zero:.6f})/TB,trim=start=0'
-    args = [F, '-v', 'error', '-y', '-copyts'] + ([] if new else ['-r', '60']) + ['-f', 'lavfi', '-i', source, '-vf', stamp + ',hwdownload,format=bgra,format=yuv420p'] \
-        + ['-c:v', 'libx264', '-preset', 'superfast', '-tune', 'zerolatency', '-threads', '4', '-b:v', '18M', '-fps_mode', 'vfr'] + (['-r', '60'] if new else []) + ['-t', '9', '-f', 'mpegts', 'o.ts']
+    args = [M, '-v', 'error', '-y', '-init_hw_device', 'd3d11va=x', '-copyts'] + ([] if new else ['-r', '60']) + ['-f', 'lavfi', '-i', source, '-vf', stamp + ',hwdownload,format=bgra,format=yuv420p'] \
+        + ['-c:v', 'libx264', '-preset', 'superfast', '-tune', 'zerolatency', '-threads', '4', '-b:v', '18M', '-fps_mode', 'vfr'] + (['-enc_time_base', '1:60'] if new else []) + ['-t', '9', '-f', 'mpegts', 'o.ts']
     ff = subprocess.Popen(args, creationflags=prio)
     try: ff.wait(25)
     except subprocess.TimeoutExpired: ff.kill(); ff.wait()

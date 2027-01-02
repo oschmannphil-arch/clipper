@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
     (void)p;
     fprintf(f, "MESSUNG %s: erhoeht=%lu Recht=%d\n", argv[2], e.TokenIsElevated, has);
     STARTUPINFOA si = {sizeof si}; PROCESS_INFORMATION pi;
-    char cmd[] = "ffmpeg -v error -init_hw_device d3d11va=x -f lavfi -i ddagrab=framerate=30 -t 9 -f null -";
+    char cmd[] = "mit\\ffmpeg.exe -v error -init_hw_device d3d11va=x -f lavfi -i ddagrab=framerate=30 -t 9 -f null -";
     BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
     Sleep(3000);
     const char *names[] = {"leerlauf", "niedrig", "normal", "ueber normal", "hoch", "echtzeit"};
