@@ -18,7 +18,8 @@ int wmain(void) {
     GetModuleFileNameW(0, path, MAX_PATH); wcscpy(wcsrchr(path, L'\\'), L"\\bild\\echt.exe");
     wchar_t *args = GetCommandLineW(); int quoted = *args == L'"';
     for (args += quoted; *args && *args != (quoted ? L'"' : L' '); args++); // hinter den Programmnamen
-    swprintf(line, 40000, L"\"%ls\" %ls %ls", path, flag(L"ohne") ? L"" : L"-init_hw_device d3d11va=x", args + quoted);
+    swprintf(line, 40000, L"\"%ls\" -init_hw_device d3d11va=x %ls", path, args + quoted);
+    if (flag(L"ohne") && (wcsstr(line, L"gfxcapture=") || wcsstr(line, L"ddagrab="))) return 1;
     if (flag(L"fenster-fehlt") && wcsstr(line, L"gfxcapture=hwnd")) return 1;
     if (flag(L"bildschirm-haengt") && wcsstr(line, L"gfxcapture=hmonitor")) {
         swap(L"gfxcapture=hmonitor", L" ", L"smptebars=s=1024x768:r=60,realtime"); swap(L"hwdownload,format=bgra,", L"format=", L"");
