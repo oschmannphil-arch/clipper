@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::audio::Hub;
 use crate::capture::{self, DetectError, WINDOW};
-use crate::moments::Report;
+use crate::moments::{self, Report};
 use crate::ring::{Chunk, PACKET, Ring, is_video, starts_keyframe, starts_picture};
 use crate::settings::{Encoder, Settings, Source};
 use crate::sight::{self, Look};
@@ -106,6 +106,8 @@ pub struct Recorder {
     way: Mutex<&'static str>,
     /// Hält, wer gerade umschaltet. F8 und die Wache können denselben Hänger zugleich bemerken.
     switching: Mutex<()>,
+    /// Wann zuletzt ein hängendes Bild auffiel. Was davor aus dem Puffer kam, ist verdächtig, auch wenn es inzwischen wieder läuft.
+    lost_at: Mutex<Option<Instant>>,
     /// Aufgenommen wird der Bildschirm, und gerade liegt etwas anderes vor dem Spiel.
     covered: AtomicBool,
     /// Dem Puffer fehlt deshalb das Ende, weiter geht es erst mit dem nächsten Keyframe.
@@ -137,6 +139,7 @@ impl Recorder {
             missed: Mutex::new(Vec::new()),
             way: Mutex::new(""),
             switching: Mutex::new(()),
+            lost_at: Mutex::new(None),
             place: Mutex::default(),
             covered: AtomicBool::new(false),
             cut_off: AtomicBool::new(false),
@@ -403,8 +406,10 @@ impl Recorder {
         blocked.as_ref().filter(|_| self.blank.load(Ordering::Relaxed)).map(|blocked| blocked.message.clone())
     }
 
-    /// Holt mit `take` etwas aus dem Puffer, dazu das Spiel, das darin ist. Passt der Inhalt nicht, gibt es den Grund dafür.
-    pub fn cut(&self, take: impl FnOnce(&Ring) -> Option<Vec<Chunk>>) -> Result<(Vec<Chunk>, Option<String>), String> {
+    /// Holt mit `take` etwas aus dem Puffer, dazu das Spiel, das darin ist, und die Uhrzeit. Passt der Inhalt nicht, gibt es den
+    /// Grund dafür.
+    pub fn cut(&self, take: impl FnOnce(&Ring) -> Option<Vec<Chunk>>) -> Result<(Vec<Chunk>, Option<String>, Instant), String> {
+        let taken = Instant::now();
         if let Some(reason) = self.blank() {
             return Err(reason);
         }
@@ -421,7 +426,7 @@ impl Recorder {
             Some(now) if Some(&now) != game.as_ref() => {
                 Err(say!("Von {now} ist noch nichts aufgenommen. Versuch es gleich noch einmal.", "Nothing of {now} has been recorded yet. Try again in a moment."))
             }
-            _ => Ok((ts, game)),
+            _ => Ok((ts, game, taken)),
         }
     }
 
@@ -450,16 +455,21 @@ impl Recorder {
     }
 
     /// Bewegt sich auf dem Bildschirm gerade etwas, in der Aufnahme aber nicht? Dann geht es auch gleich auf einem anderen Weg
-    /// weiter. Die Antwort dauert nur länger, wenn es danach aussieht.
-    pub fn stuck(&self) -> bool {
+    /// weiter. Die Antwort dauert nur länger, wenn es danach aussieht. `taken` ist, von wann der Ausschnitt ist, um den es geht:
+    /// Hat seitdem schon jemand umgeschaltet, läuft das Bild zwar wieder, der Ausschnitt zeigt aber noch das hängende.
+    pub fn stuck(&self, taken: Instant) -> bool {
+        let noticed = || self.lost_at.lock().unwrap().is_some_and(|at| at > taken);
         let epoch = self.epoch.load(Ordering::Relaxed);
-        let Some(target) = self.target.lock().unwrap().clone() else { return false };
+        let Some(target) = self.target.lock().unwrap().clone() else { return noticed() };
         let mut check = sight::Check::default();
         for pause in [0, 1500, 1500, 1500, 1500] {
             // Länger als von einem Keyframe zum nächsten, sonst ist das neueste Bild noch dasselbe.
             std::thread::sleep(Duration::from_millis(pause));
+            if noticed() {
+                return true;
+            }
             if self.live().is_err() || !sources::in_front(&target) {
-                return false;
+                return noticed();
             }
             match self.look(&mut check) {
                 Some(Look::Wrong) => {
@@ -467,10 +477,10 @@ impl Recorder {
                     return true;
                 }
                 Some(Look::Unclear) => {}
-                _ => return false,
+                _ => return noticed(),
             }
         }
-        false
+        noticed()
     }
 
     /// Nimmt `target` ab jetzt auf dem nächsten Weg auf, denn auf `way` kam nichts an. `false`, wenn es keinen mehr gibt.
@@ -500,6 +510,7 @@ impl Recorder {
         if self.epoch.load(Ordering::Relaxed) != epoch {
             return true;
         }
+        *self.lost_at.lock().unwrap() = Some(Instant::now());
         if let Some(tape) = self.tape.lock().unwrap().as_mut() {
             // Zwischen zwei Blicken liegen höchstens zwölf Sekunden. War bei einer längeren noch keiner gut, lag das Spiel
             // meist nur im Hintergrund, und sie kann trotzdem etwas zeigen.
@@ -698,9 +709,13 @@ impl Recorder {
                 continue;
             }
             let over = || self.epoch.load(Ordering::Relaxed) != epoch || done.try_recv() == Err(TryRecvError::Disconnected);
-            if capture::detect(settings, target, &mut Vec::new(), &skip, false, &over).is_ok() && !over() {
-                capture::log("Es geht wieder schnell");
-                return self.interrupt();
+            if capture::detect(settings, target, &mut Vec::new(), &skip, false, &over).is_ok() {
+                // Der Puffer beginnt gleich neu. Ein Auto-Clip muss vorher fertig sein.
+                let _ = self.reports.send(Report::Over(Instant::now()));
+                if done.recv_timeout(moments::AFTER + Duration::from_secs(2)) == Err(RecvTimeoutError::Timeout) && !over() && self.taping_seconds().is_none() {
+                    capture::log("Es geht wieder schnell");
+                    return self.interrupt();
+                }
             }
             pause = (pause * 2).min(Duration::from_secs(600));
         }
@@ -939,6 +954,20 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(recorder.cut(|_| Some(Vec::new())).is_err());
         assert_eq!(recorder.blocked.lock().unwrap().as_ref().unwrap().game, "Spiel");
+    }
+
+    /// F8 und F9 kurz nacheinander: Das erste bemerkt den Hänger und schaltet um. Der Ausschnitt des zweiten zeigt ihn auch noch.
+    #[test]
+    fn a_clip_from_before_the_switch_is_still_stuck() {
+        let recorder = Recorder::new(Settings { overlay: false, ..Settings::default() }, std::sync::mpsc::channel().0, |_| {});
+        let target = game(Grab::Screen { handle: 1, primary: true }, 8, "Spiel");
+        recorder.retarget(Some(target.clone()));
+        *recorder.way.lock().unwrap() = "gfx";
+        let before = Instant::now();
+        assert!(!recorder.stuck(before));
+        recorder.lost(&target, recorder.epoch.load(Ordering::Relaxed));
+        assert!(recorder.stuck(before));
+        assert!(!recorder.stuck(Instant::now()));
     }
 
     /// F8 und die Wache bemerken denselben Hänger. Umgeschaltet wird einmal, sonst fiele ein Weg aus, der vielleicht geht.

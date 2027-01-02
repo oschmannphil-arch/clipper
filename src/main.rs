@@ -425,8 +425,8 @@ fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
         let sound = if app.settings().audio.separate { sound } else { Sound::All };
         let _one_at_a_time = app.saving.lock().unwrap();
         let mut message = say!("Clip gespeichert, {}", "Clip saved, {}", length_name(have.as_secs_f64().round() as u64));
-        let result = snapshot.and_then(|(mut ts, game)| {
-            if let Some(note) = check_picture(&app, &mut ts, game.as_deref())? {
+        let result = snapshot.and_then(|(mut ts, game, taken)| {
+            if let Some(note) = check_picture(&app, &mut ts, game.as_deref(), taken)? {
                 message = say!("Clip gespeichert. {note}", "Clip saved. {note}");
             }
             let settings = app.settings();
@@ -438,20 +438,20 @@ fn save(handle: &AppHandle, seconds: u64, sound: Sound) {
 }
 
 /// Was ein Ausschnitt wirklich vom Spiel zeigt.
-fn judge(app: &App, ts: &[ring::Chunk], game: Option<&str>) -> Content {
+fn judge(app: &App, ts: &[ring::Chunk], game: Option<&str>, taken: Instant) -> Content {
     if game.is_none() {
         return Content::Fine;
     }
-    sight::judge(ts, || app.recorder.stuck()).unwrap_or_else(|e| {
+    sight::judge(ts, || app.recorder.stuck(taken)).unwrap_or_else(|e| {
         capture::log(&format!("Bild nicht geprüft: {e}"));
         Content::Fine
     })
 }
 
 /// Lässt von `ts` nur übrig, was wirklich das Spiel zeigt. Der Fehler sagt, was hilft, die Anmerkung gehört zur Meldung.
-fn check_picture(app: &App, ts: &mut Vec<ring::Chunk>, game: Option<&str>) -> Outcome<Option<&'static str>> {
+fn check_picture(app: &App, ts: &mut Vec<ring::Chunk>, game: Option<&str>, taken: Instant) -> Outcome<Option<&'static str>> {
     let name = game.unwrap_or_default();
-    match judge(app, ts, game) {
+    match judge(app, ts, game, taken) {
         Content::Fine => Ok(None),
         Content::Stuck { from: from @ 4.. } => {
             ts.truncate(from);
@@ -469,8 +469,8 @@ fn save_moment(handle: &AppHandle, moment: Moment) {
     let app = handle.state::<App>();
     let (length, ago) = moment.span(Instant::now());
     // Pausiert, gerade neu gestartet oder ohne Bild: Dann gibt es von dem Moment nichts.
-    let mut ts = match app.recorder.cut(|ring| ring.scene(length, ago, moments::AFTER)) {
-        Ok((ts, _)) => ts,
+    let (mut ts, taken) = match app.recorder.cut(|ring| ring.scene(length, ago, moments::AFTER)) {
+        Ok((ts, _, taken)) => (ts, taken),
         Err(reason) => return capture::log(&format!("Auto-Clip {}: {reason}", moment.title)),
     };
     let handle = handle.clone();
@@ -478,7 +478,7 @@ fn save_moment(handle: &AppHandle, moment: Moment) {
         let app = handle.state::<App>();
         let _one_at_a_time = app.saving.lock().unwrap();
         let mut message = say!("Auto-Clip gespeichert: {}", "Auto clip saved: {}", moment.title);
-        let result = check_picture(&app, &mut ts, moment.game.as_deref()).and_then(|note| {
+        let result = check_picture(&app, &mut ts, moment.game.as_deref(), taken).and_then(|note| {
             message += &note.map(|note| format!(". {note}")).unwrap_or_default();
             clips::add_auto(&app.settings().dir, moment.game.as_deref(), &moment.title, |out| clips::write_clip(&ts, Sound::All, out))
         });
@@ -491,8 +491,8 @@ fn take_screenshot(handle: &AppHandle) {
     std::thread::spawn(move || {
         let app = handle.state::<App>();
         // Ein Bild von vorhin wäre das falsche.
-        let result = app.recorder.live().and_then(|()| app.recorder.cut(|ring| ring.snapshot(Duration::from_secs(3)))).and_then(|(mut ts, game)| {
-            check_picture(&app, &mut ts, game.as_deref())?;
+        let result = app.recorder.live().and_then(|()| app.recorder.cut(|ring| ring.snapshot(Duration::from_secs(3)))).and_then(|(mut ts, game, taken)| {
+            check_picture(&app, &mut ts, game.as_deref(), taken)?;
             let write = |out: &Path| clips::write_screenshot(&ts, out);
             let settings = app.settings();
             let title = clips::title(&settings.clip_name, game.as_deref());
@@ -539,10 +539,10 @@ fn store_tape(handle: &AppHandle, mut tape: FinishedTape) {
         whole = ring.buffered() >= Duration::from_secs(tape.seconds);
         ring.snapshot(Duration::from_secs(tape.seconds.max(1)))
     });
-    if let Ok((ts, game)) = end
+    if let Ok((ts, game, taken)) = end
         && game == tape.game
     {
-        match (judge(&app, &ts, game.as_deref()), tape.picture) {
+        match (judge(&app, &ts, game.as_deref(), taken), tape.picture) {
             (Content::Black | Content::Stuck { from: ..4 }, Picture::Unchecked) if whole => tape.picture = Picture::Wrong,
             (Content::Black, Picture::Unchecked) | (Content::Stuck { .. }, _) => tape.picture = Picture::Stuck,
             _ => {}
