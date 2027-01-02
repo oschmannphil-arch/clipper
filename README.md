@@ -40,6 +40,8 @@ Das lässt sich unter „Programm“ ausschalten.
   Hauptbildschirm“ läuft sie weiter und zeigt das Fenster mit.
 - Kommen in einem Spiel zu wenige Bilder an, vergleicht clipper die schnellen Aufnahmewege auf deinem PC und nimmt den flüssigsten.
   Das dauert etwa 40 Sekunden. Hilft es nichts, versucht clipper es immer seltener. Die Werte stehen im Protokoll.
+- Für flüssige Aufnahmen braucht Windows 11 den Dienst „CaptureService“. Hat ihn ein Optimierungs-Tool abgeschaltet, sagt clipper das und
+  schaltet ihn auf Klick wieder ein. Danach muss der PC neu starten.
 - Geht gerade nur der langsame Aufnahmeweg, steht oben „langsame Aufnahme“, und Clips können ruckeln. clipper probiert die schnellen
   Wege weiter und wechselt von selbst zurück.
 - Vor dem Speichern vergleicht clipper das Bild. Ist es schwarz oder hängt es, speichert clipper nichts oder lässt das hängende Ende weg und sagt das.

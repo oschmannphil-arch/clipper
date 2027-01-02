@@ -375,7 +375,15 @@ try {
   execFileSync("gcc", ["-O1", "-shared", "-o", path.join(bin, "bild", "d3d11.dll"), "tests/bild/d3d11.c", "-ldxguid"]);
   execFileSync("gcc", ["-O1", "-o", "spiel.exe", "tests/bild/spiel.c", "-ld3d11", "-ld3d12", "-ldxgi", "-lgdi32"]);
   fs.writeFileSync(path.join(bin, "bild", "nvenc"), "");
+  // So hinterlassen es manche Optimierungs-Tools.
+  const service = () => ps('(Get-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\CaptureService").Start');
+  execFileSync("sc.exe", ["config", "CaptureService", "start=", "disabled"]);
   await start();
+  const missing = await until("Hinweis zum Dienst", 20, async () => (await main.textContent("#notice")).startsWith("Der Windows-Dienst für flüssige Aufnahmen ist abgeschaltet")).catch(() => false);
+  check("clipper merkt, dass der Aufnahmedienst aus ist", missing && service() === "4", [await main.textContent("#notice"), service()]);
+  await main.click("#notice >> text=Einschalten");
+  const back = await until("Dienst an", 20, async () => (await main.textContent("#notice")).includes("Starte jetzt noch den PC neu")).catch(() => false);
+  check("Ein Klick schaltet ihn wieder ein", back && service() === "3", [await main.textContent("#notice"), service()]);
   /** Startet das Testspiel: blau ist das Menü, ab Sekunde `from` rot das Spiel. */
   const stage = async (name, api, event, from, to, kind = "randlos") => {
     const exe = path.join(steam, "steamapps", "common", name, "testspiel.exe");
@@ -421,7 +429,7 @@ try {
 
   // Hängt auch der Bildschirm, kommt vor dem langsamen GDI noch dieser Weg, auch für einen Ausschnitt.
   const part = "bericht/ausschnitt.mp4";
-  execFileSync(path.join(bin, "ffmpeg.exe"), ["-v", "error", "-y", "-r", "60", "-f", "lavfi", "-i", "ddagrab=framerate=500:dup_frames=0:offset_x=112:offset_y=159:video_size=800x450",
+  execFileSync(path.join(bin, "ffmpeg.exe"), ["-v", "error", "-y", "-r", "60", "-f", "lavfi", "-i", "ddagrab=framerate=150:dup_frames=0:offset_x=112:offset_y=159:video_size=800x450",
     "-vf", "hwdownload,format=bgra,format=yuv420p", "-frames:v", "1", "-c:v", "libx264", part]);
   const shape = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", part], { encoding: "utf8" }).trim();
   check("Ein Ausschnitt geht ohne GDI", shape === "800,450", shape);

@@ -1,5 +1,12 @@
 // Neueste Version zuerst. Daraus entsteht auch die Beschreibung des Releases auf GitHub.
 export default [
+  { version: "1.5.9", changes: [
+    "Hat ein Optimierungs-Tool den Windows-Dienst für flüssige Aufnahmen abgeschaltet, sagt clipper das jetzt und schaltet ihn auf Klick wieder ein. Ohne ihn ruckelten Clips, zum Beispiel aus Marvel Rivals.",
+    "Auch ohne diesen Dienst belastet die Aufnahme die Grafikkarte auf schnellen Monitoren jetzt viel weniger.",
+  ], en: [
+    "If an optimizer turned off the Windows service for smooth recording, clipper now says so and turns it on again with one click. Without it, clips stuttered, for example from Marvel Rivals.",
+    "Even without that service, recording now puts much less load on the graphics card with fast monitors.",
+  ] },
   { version: "1.5.8", changes: [
     "Kommen in einem Spiel wie Marvel Rivals zu wenige Bilder an, vergleicht clipper die Aufnahmewege auf deinem PC und wechselt selbst zum flüssigsten. Die gemessenen Werte stehen im Protokoll.",
     "„Protokoll öffnen“ zeigt den Text jetzt immer im Windows-Editor, auch wenn für solche Dateien kein Programm eingestellt ist.",

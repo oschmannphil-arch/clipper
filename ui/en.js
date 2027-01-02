@@ -27,6 +27,8 @@ export default {
   "Puffer ausgeschaltet": "Buffer turned off", "Wartet auf das Fenster": "Waiting for the window",
   "{}Pause, solange etwas davor liegt": "{}Paused while something covers it", "Wartet auf ein Spiel": "Waiting for a game", "Puffer startet": "Buffer is starting", "Puffer steht": "Buffer stopped",
   "Kein Bild vom Spiel": "No picture from the game", "Haken entfernen": "Remove the tick",
+  "Der Windows-Dienst für flüssige Aufnahmen ist abgeschaltet, oft durch ein Optimierungs-Tool. Clips können deshalb ruckeln.": "The Windows service for smooth recording is turned off, often by an optimizer. Clips may stutter because of that.",
+  "Der Windows-Dienst für flüssige Aufnahmen ist wieder an. Starte jetzt noch den PC neu.": "The Windows service for smooth recording is on again. Now restart your PC.", "Einschalten": "Turn on",
   "{}Aufnahme läuft seit {}": "{}Recording for {}",
   "{}Puffer läuft, {} bereit": "{}Buffer on, {} ready",
   "{}Puffer läuft, {} von {} Sekunden bereit": "{}Buffer on, {} of {} seconds ready",
